@@ -1,0 +1,23 @@
+name: Daily ingest
+
+on:
+  schedule:
+    # Nordic day-ahead prices are published early afternoon CET; run a bit after (UTC).
+    - cron: "30 12 * * *"
+  workflow_dispatch:
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}      # hosted Postgres (Neon/Supabase)
+      ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY }}
+      FINGRID_API_KEY: ${{ secrets.FINGRID_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - run: python -m elec.ingest.prices
+      # TODO week 2: grid + weather; week 3: write forecast to price_forecast

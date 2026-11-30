@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elec"
+version = "0.1.0"
+description = "Finnish electricity spot price pipeline + forecast"
+requires-python = ">=3.11"
+dependencies = [
+  "pandas>=2.2",
+  "requests>=2.32",
+  "sqlalchemy>=2.0",
+  "psycopg[binary]>=3.1",
+  "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+ml = ["scikit-learn>=1.5", "lightgbm>=4.3"]
+dashboard = ["streamlit>=1.38", "plotly>=5.22"]
+mcp = ["mcp>=1.0"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
