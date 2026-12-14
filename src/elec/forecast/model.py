@@ -1,0 +1,323 @@
+"""Next-day price forecast: gradient boosting vs. seasonal-naive, with an honest walk-forward test.
+
+Availability rules (FR-18, FR-21) — what is known when the forecast for Helsinki day T is issued:
+- Issue time (backtest): (T-1) 09:00 UTC, i.e. before the day-ahead results for T come out
+  (~12:45 CET). Live runs use the real issue time, which is never earlier than that.
+- Prices: complete up to and including day T-1 (published on T-2 afternoon). Nothing from T.
+- Weather / grid: observations strictly before the issue time. No weather *forecasts* yet, so the
+  model only sees the recent past — a known weakness, see docs/notes.md.
+
+Usage
+    python -m elec.forecast.model backtest --days 70    # walk-forward, writes to price_forecast
+    python -m elec.forecast.model predict               # next day without published prices
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingRegressor
+
+from elec.analysis.cheapest import cheapest_window
+from elec.forecast.baseline import seasonal_naive
+
+TZ = "Europe/Helsinki"
+MODEL = "hgb_v1"
+ISSUE_HOUR_UTC = 9
+QUANTILES = {"p10": 0.1, "p90": 0.9}
+# Fixed-date Finnish public holidays (moving ones — Easter, Midsummer, Ascension — not yet)
+FIXED_HOLIDAYS = {(1, 1), (1, 6), (5, 1), (12, 6), (12, 24), (12, 25), (12, 26)}
+
+
+# ---------- feature building (pure, tested for leakage) ----------
+
+def _local_day_slot(index: pd.DatetimeIndex) -> tuple[pd.DatetimeIndex, np.ndarray]:
+    local = index.tz_convert(TZ)
+    day = local.tz_localize(None).normalize()
+    slot = (local.hour * 4 + local.minute // 15).to_numpy()
+    return day, slot
+
+
+def target_index(day) -> pd.DatetimeIndex:
+    """All 15-min slot starts (UTC) of a Helsinki day — 92/96/100 slots."""
+    d = pd.Timestamp(day).normalize()
+    start = d.tz_localize(TZ).tz_convert("UTC")
+    end = (d + pd.Timedelta(days=1)).tz_localize(TZ).tz_convert("UTC")
+    return pd.date_range(start, end, freq="15min", inclusive="left")
+
+
+def issue_time(day) -> pd.Timestamp:
+    return (pd.Timestamp(day).normalize() - pd.Timedelta(days=1)).tz_localize("UTC") \
+        + pd.Timedelta(hours=ISSUE_HOUR_UTC)
+
+
+def _asof_window_means(obs: pd.DataFrame, at: pd.DatetimeIndex, prefix: str) -> pd.DataFrame:
+    """For each time in `at`, mean of each column over the 24 h and 6 h strictly before it."""
+    out = pd.DataFrame(index=at)
+    if obs is None or obs.empty:
+        return out
+    obs = obs.sort_index()
+    cum = obs.fillna(0).cumsum()
+    cnt = obs.notna().cumsum()
+    for hours in (24, 6):
+        hi = at - pd.Timedelta(seconds=1)              # strictly before issue time
+        lo = at - pd.Timedelta(hours=hours) - pd.Timedelta(seconds=1)
+        s_hi = cum.reindex(hi, method="ffill").to_numpy()
+        s_lo = cum.reindex(lo, method="ffill").fillna(0).to_numpy()
+        n_hi = cnt.reindex(hi, method="ffill").to_numpy()
+        n_lo = cnt.reindex(lo, method="ffill").fillna(0).to_numpy()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = (s_hi - s_lo) / (n_hi - n_lo)
+        for i, col in enumerate(obs.columns):
+            out[f"{prefix}{col}_{hours}h"] = mean[:, i]
+    return out
+
+
+def build_features(prices: pd.Series, targets: pd.DatetimeIndex,
+                   weather: pd.DataFrame | None = None,
+                   grid: pd.DataFrame | None = None,
+                   issued_at: pd.Series | None = None) -> pd.DataFrame:
+    """Feature matrix for `targets` (UTC slot starts) using only data available at issue time.
+
+    `prices` may contain the targets' own prices — they are never read for the target day.
+    `issued_at`: per-target-day issue time; default = backtest rule (T-1 09:00 UTC).
+    """
+    p_day, p_slot = _local_day_slot(prices.index)
+    long = pd.Series(prices.to_numpy(), index=pd.MultiIndex.from_arrays([p_day, p_slot]))
+    long = long[~long.index.duplicated()]              # DST fall-back: keep first 03:xx
+    by_day = pd.DataFrame({"price": prices.to_numpy(), "day": p_day, "slot": p_slot})
+    stats = by_day.groupby("day")["price"].agg(["mean", "min", "max", "std"])
+    evening = by_day[by_day["slot"] >= 72].groupby("day")["price"].mean()   # 18:00–24:00
+    week_mean = stats["mean"].rolling(7, min_periods=4).mean()
+
+    t_day, t_slot = _local_day_slot(targets)
+    f = pd.DataFrame(index=targets)
+    f["slot"] = t_slot
+    f["hour"] = t_slot // 4
+    local = targets.tz_convert(TZ)
+    f["dow"] = local.day_of_week
+    f["month"] = local.month
+    f["is_weekend"] = (local.day_of_week >= 5).astype(int)
+    f["is_holiday"] = [int((m, d) in FIXED_HOLIDAYS) for m, d in zip(local.month, local.day)]
+
+    for lag in (1, 2, 7):
+        key = pd.MultiIndex.from_arrays([t_day - pd.Timedelta(days=lag), t_slot])
+        f[f"lag{lag}d"] = long.reindex(key).to_numpy()
+    prev = t_day - pd.Timedelta(days=1)
+    for c in stats.columns:
+        f[f"d1_{c}"] = stats[c].reindex(prev).to_numpy()
+    f["d1_evening"] = evening.reindex(prev).to_numpy()
+    f["d7_mean"] = week_mean.reindex(prev).to_numpy()
+    f["lag1d_rel"] = f["lag1d"] - f["d1_mean"]          # shape of yesterday's curve
+
+    if issued_at is None:
+        issue = pd.DatetimeIndex(t_day).tz_localize("UTC") - pd.Timedelta(days=1) \
+            + pd.Timedelta(hours=ISSUE_HOUR_UTC)
+    else:
+        issue = pd.DatetimeIndex(pd.Series(t_day).map(issued_at)).tz_convert("UTC")
+    for obs, prefix in ((weather, "w_"), (grid, "g_")):
+        if obs is not None and not obs.empty:
+            uniq = pd.DatetimeIndex(issue.unique())
+            means = _asof_window_means(obs, uniq, prefix)
+            f = f.join(means.reindex(issue).set_index(targets))
+    return f
+
+
+# ---------- model ----------
+
+def fit(X: pd.DataFrame, y: pd.Series) -> dict:
+    """Median-ish point model (MAE loss) + P10/P90 quantile models."""
+    common = {"max_iter": 400, "learning_rate": 0.05, "max_leaf_nodes": 31,
+                  "min_samples_leaf": 40, "l2_regularization": 1.0, "random_state": 0}
+    models = {"point": HistGradientBoostingRegressor(loss="absolute_error", **common)}
+    for name, q in QUANTILES.items():
+        models[name] = HistGradientBoostingRegressor(loss="quantile", quantile=q, **common)
+    for m in models.values():
+        m.fit(X, y)
+    models["columns"] = list(X.columns)
+    return models
+
+
+def predict(models: dict, X: pd.DataFrame) -> pd.DataFrame:
+    X = X.reindex(columns=models["columns"])
+    out = pd.DataFrame({k: models[k].predict(X) for k in ("point", *QUANTILES)}, index=X.index)
+    out["p10"] = np.minimum(out["p10"], out["point"])
+    out["p90"] = np.maximum(out["p90"], out["point"])
+    return out
+
+
+def _training_set(prices, weather, grid, before_day) -> tuple[pd.DataFrame, pd.Series]:
+    """All slots of days < before_day that have a known price."""
+    cutoff = pd.Timestamp(before_day).normalize().tz_localize(TZ).tz_convert("UTC")
+    y = prices[prices.index < cutoff]
+    X = build_features(prices[prices.index < cutoff], y.index, weather, grid)
+    keep = X["lag7d"].notna()                          # need at least a week of history
+    return X[keep], y[keep]
+
+
+def complete_days(prices: pd.Series, min_slots: int = 92) -> list[pd.Timestamp]:
+    day, _ = _local_day_slot(prices.index)
+    counts = pd.Series(1, index=day).groupby(level=0).size()
+    return list(counts[counts >= min_slots].index)
+
+
+# ---------- backtest ----------
+
+def backtest(prices: pd.Series, weather=None, grid=None, test_days: int = 70,
+             retrain_every: int = 7) -> pd.DataFrame:
+    """Walk-forward: retrain every `retrain_every` days on everything before the block,
+    forecast each day of the block. No shuffling, no peeking (FR-19)."""
+    days = complete_days(prices)
+    test = days[-test_days:]
+    rows = []
+    for i in range(0, len(test), retrain_every):
+        block = test[i:i + retrain_every]
+        X_train, y_train = _training_set(prices, weather, grid, block[0])
+        models = fit(X_train, y_train)
+        for day in block:
+            idx = target_index(day)
+            visible = prices[prices.index < idx[0]]          # target day's prices hidden
+            X = build_features(visible, idx, weather, grid)
+            pred = predict(models, X)
+            pred["seasonal_naive"] = seasonal_naive(visible, idx).to_numpy()
+            pred["naive_1d"] = seasonal_naive(visible, idx, lag="1D").to_numpy()
+            pred["actual"] = prices.reindex(idx).to_numpy()
+            pred["day"] = day
+            pred["issued_at"] = issue_time(day)
+            rows.append(pred)
+        print(f"  block {block[0]:%Y-%m-%d} … {block[-1]:%Y-%m-%d} "
+              f"(trained on {len(y_train):,} slots)")
+    return pd.concat(rows)
+
+
+def metrics(bt: pd.DataFrame, hours: float = 3) -> pd.DataFrame:
+    """MAE/RMSE per model + 'window regret': how much more (EUR/MWh) you pay if you pick the
+    cheapest 3 h window from the forecast instead of from the (unknown) actual prices."""
+    bt = bt.dropna(subset=["actual"])
+    res = {}
+    for name, col in ((MODEL, "point"), ("seasonal_naive", "seasonal_naive"),
+                      ("naive_1d", "naive_1d")):
+        d = bt.dropna(subset=[col])
+        err = d[col] - d["actual"]
+        regrets = []
+        for _, g in d.groupby("day"):
+            w = cheapest_window(g[col], hours)
+            paid = g["actual"][(g.index >= w["start"]) & (g.index < w["end"])].mean()
+            regrets.append(paid - cheapest_window(g["actual"], hours)["avg_price"])
+        res[name] = {"MAE": err.abs().mean(), "RMSE": float(np.sqrt((err ** 2).mean())),
+                     f"{hours:g}h window regret": float(np.mean(regrets)),
+                     "days": d["day"].nunique()}
+    in_band = bt["actual"].between(bt["p10"], bt["p90"]).mean()
+    res[MODEL]["P10–P90 coverage"] = float(in_band)
+    return pd.DataFrame(res).T
+
+
+# ---------- persistence ----------
+
+def to_rows(pred: pd.DataFrame, issued_at) -> pd.DataFrame:
+    """Wide prediction frame → long price_forecast rows."""
+    cols = {"point": MODEL, "p10": f"{MODEL}_p10", "p90": f"{MODEL}_p90",
+            "seasonal_naive": "seasonal_naive", "naive_1d": "naive_1d"}
+    out = []
+    for col, model in cols.items():
+        if col not in pred:
+            continue
+        s = pred[col].dropna()
+        issued = pred.loc[s.index, "issued_at"] if "issued_at" in pred else issued_at
+        out.append(pd.DataFrame({"target_ts_utc": s.index, "model": model,
+                                 "issued_at": issued, "price_eur_mwh": s.round(3).to_numpy()}))
+    return pd.concat(out, ignore_index=True)
+
+
+def save(rows: pd.DataFrame, batch: int = 5000) -> int:
+    from sqlalchemy import text
+
+    from elec.db.conn import get_engine
+
+    sql = text("""
+        INSERT INTO price_forecast (target_ts_utc, model, issued_at, price_eur_mwh)
+        VALUES (:target_ts_utc, :model, :issued_at, :price_eur_mwh)
+        ON CONFLICT (target_ts_utc, model, issued_at)
+        DO UPDATE SET price_eur_mwh = EXCLUDED.price_eur_mwh
+    """)
+    records = rows.to_dict("records")
+    with get_engine().begin() as conn:
+        for i in range(0, len(records), batch):
+            conn.execute(sql, records[i:i + batch])
+    return len(records)
+
+
+def _load_all():
+    from elec.db.queries import load_grid, load_prices, load_weather
+
+    start, end = pd.Timestamp("2015-01-01", tz="UTC"), pd.Timestamp.now(tz="UTC") \
+        + pd.Timedelta(days=3)
+    return load_prices(start, end), load_weather(start, end), load_grid(start, end)
+
+
+def predict_next(day=None, dry_run: bool = False) -> pd.DataFrame:
+    """Forecast the first Helsinki day that has no published prices yet (or `day`)."""
+    prices, weather, grid = _load_all()
+    days = complete_days(prices)
+    target = pd.Timestamp(day).normalize() if day else days[-1] + pd.Timedelta(days=1)
+    if target - pd.Timedelta(days=1) not in days:
+        raise RuntimeError(f"prices for {target - pd.Timedelta(days=1):%Y-%m-%d} "
+                           f"are not complete — can't forecast {target:%Y-%m-%d}")
+    now = pd.Timestamp.now(tz="UTC").floor("min")
+    idx = target_index(target)
+    visible = prices[prices.index < idx[0]]
+    X_train, y_train = _training_set(prices, weather, grid, target)
+    issued = pd.Series({target: now})
+    X = build_features(visible, idx, weather[weather.index < now] if not weather.empty else None,
+                       grid[grid.index < now] if not grid.empty else None, issued_at=issued)
+    pred = predict(fit(X_train, y_train), X)
+    pred["seasonal_naive"] = seasonal_naive(visible, idx).to_numpy()
+    pred["naive_1d"] = seasonal_naive(visible, idx, lag="1D").to_numpy()
+    print(f"forecast {target:%Y-%m-%d}: {len(pred)} slots, mean {pred['point'].mean():.1f} "
+          f"€/MWh (P10–P90 {pred['p10'].mean():.0f}–{pred['p90'].mean():.0f}), "
+          f"trained on {len(y_train):,} slots")
+    if not dry_run:
+        print(f"saved {save(to_rows(pred, now))} forecast rows")
+    return pred
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Price forecast")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("backtest")
+    b.add_argument("--days", type=int, default=70)
+    b.add_argument("--no-save", action="store_true")
+    f = sub.add_parser("predict")
+    f.add_argument("--day")
+    f.add_argument("--dry-run", action="store_true")
+    a = p.parse_args(argv)
+
+    if a.cmd == "predict":
+        predict_next(a.day, a.dry_run)
+        return 0
+
+    prices, weather, grid = _load_all()
+    print(f"backtest: {a.days} days, weather cols={list(weather.columns)}, "
+          f"grid cols={list(grid.columns)}")
+    bt = backtest(prices, weather, grid, test_days=a.days)
+    table = metrics(bt)
+    print()
+    print(table.to_markdown(floatfmt=".2f") if _has_tabulate() else table.round(2))
+    base, model = table.loc["seasonal_naive", "MAE"], table.loc[MODEL, "MAE"]
+    print(f"\nMAE improvement vs seasonal-naive: {(1 - model / base):.0%}")
+    if not a.no_save:
+        print(f"saved {save(to_rows(bt, None))} backtest forecast rows")
+    return 0
+
+
+def _has_tabulate() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("tabulate") is not None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

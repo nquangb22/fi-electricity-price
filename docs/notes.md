@@ -1,14 +1,35 @@
 # Notes – fi-electricity-price
 
 ## Log
-- 2026-11-30: project created
+- 2026-11-30: project created from template, skeleton + tests
+- 2026-12-07: ENTSO-E A44 parser (15-min + hourly, A03 gap fill, error docs), porssisahko parser (VAT removed), ingest CLI with --dry-run / backfill, validation, 11 tests green
+- 2026-12-13: everything wired end-to-end on real data: sahkotin backfill (68k slots since 2025-01-01), FMI weather, Fingrid client (untested, no key), HistGB forecast + walk-forward backtest (MAE 42.9 vs 55.9 yesterday-naive vs 69.9 seasonal-naive, 70 days), dashboard (all FR-27…31), MCP server (4 tools, tested over stdio), daily `elec.pipeline`, 28 tests green
 
 ## Decisions
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-07 | Store prices as EUR/MWh **excl. VAT**, UTC | Matches ENTSO-E; VAT/consumer price is a display concern |
+| 2026-12-07 | ENTSO-E is source of truth; porssisahko never overwrites it | porssisahko is rounded, incl. VAT, short history |
+| 2026-12-07 | Keep 15-min slots, don't resample to hourly in DB | Official resolution since 1 Oct 2025; resample in analysis if needed |
+| 2026-12-13 | sahkotin.fi as keyless history source (priority between entsoe and porssisahko) | ENTSO-E token not here yet; sahkotin serves EUR/MWh excl. VAT with 15-min `quarter` mode back to 2015 |
+| 2026-12-13 | scikit-learn HistGradientBoosting instead of LightGBM | Spec allows either; LightGBM on macOS needs libomp (brew), HistGB has no system deps and handles NaN features natively |
+| 2026-12-13 | Backtest issue time = T-1 09:00 UTC; features only from prices ≤ T-1 and weather before issue | FR-18/21; enforced by `test_features_do_not_leak_…` |
+| 2026-12-13 | Lags matched on Helsinki wall-clock slot, not UTC −24 h | DST weeks would otherwise shift the daily profile by an hour |
+| 2026-12-13 | Add yesterday-naive as a second baseline | Seasonal-naive (7 d) alone is too easy to beat; report against the strongest naive |
+| 2026-12-13 | Savings reported in € incl. VAT on the wholesale spread only | Transfer + tax are per kWh, so they cancel when shifting load |
+| 2026-12-13 | MCP SDK 2.x (`MCPServer`), tools raise SDK `ToolError` | 2.x renamed FastMCP; other exceptions are hidden from the agent as a generic error |
 
 ## Open questions
-- 
+- ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
+- Hosted Postgres: Neon vs Supabase free tier?
+- P10–P90 band only covers 52 % in backtest → calibrate (conformal on recent residuals)?
+- Weather *forecasts* as features (FMI forecast / Open-Meteo historical-forecast archive) — biggest expected model gain
 
 ## Next steps
-- [ ] 
+- [ ] Register on ENTSO-E Transparency, email transparency@entsoe.eu for API token
+- [ ] Register on data.fingrid.fi for an API key
+- [x] `docker compose up -d db` + first `--dry-run`, then real ingest
+- [ ] Push repo to GitHub (private), check CI goes green
+- [ ] Hosted Postgres + GitHub secret `DATABASE_URL`, enable the cron
+- [ ] Deploy dashboard to Streamlit Community Cloud → live link in README
+- [ ] Fingrid key → verify dataset IDs 124/75, backfill, re-run backtest

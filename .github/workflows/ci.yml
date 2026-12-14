@@ -12,7 +12,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+          cache: pip
+      - run: pip install -e ".[dev,ml,mcp]"
       - run: ruff check .
-      - run: pytest -q
+      - run: pytest -q --cov=elec --cov-report=term
       - run: docker build -t fi-electricity-price .

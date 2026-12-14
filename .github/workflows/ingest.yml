@@ -1,23 +1,29 @@
-name: Daily ingest
+name: Daily ingest + forecast
 
 on:
   schedule:
-    # Nordic day-ahead prices are published early afternoon CET; run a bit after (UTC).
+    # Nordic day-ahead prices are published ~12:45 CET; run a bit after (UTC). NFR-2: < 2 h.
     - cron: "30 12 * * *"
   workflow_dispatch:
+    inputs:
+      backfill:
+        description: "Backfill from UTC date (YYYY-MM-DD), empty = normal daily run"
+        required: false
 
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}      # hosted Postgres (Neon/Supabase)
-      ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY }}
-      FINGRID_API_KEY: ${{ secrets.FINGRID_API_KEY }}
+      ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY }}  # optional: without it, sahkotin.fi is used
+      FINGRID_API_KEY: ${{ secrets.FINGRID_API_KEY }}  # optional: grid step is skipped without it
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e .
-      - run: python -m elec.ingest.prices
-      # TODO week 2: grid + weather; week 3: write forecast to price_forecast
+          cache: pip
+      - run: pip install -e ".[ml]"
+      # exits non-zero if any step fails → red run (NFR-1)
+      - run: python -m elec.pipeline ${{ inputs.backfill && format('--backfill {0}', inputs.backfill) || '' }}

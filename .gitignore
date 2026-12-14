@@ -36,3 +36,8 @@ data/processed/*
 
 # logs
 *.log
+
+# build / test artifacts
+*.egg-info/
+.coverage
+.ruff_cache/

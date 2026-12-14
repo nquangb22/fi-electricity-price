@@ -1,11 +1,14 @@
 # Plan — ship before the Jan–Feb 2027 trainee pools
 
-| Week | Focus | Done when |
-|---|---|---|
-| 1 (Dec 1–7) | Repo + Postgres + price ingest | `python -m elec.ingest.prices` fills `spot_price`; CI green; ENTSO-E + Fingrid keys requested |
-| 2 (Dec 8–14) | Grid + weather ingest, backfill ~1 year from ENTSO-E | All 3 sources in DB, daily cron running against hosted Postgres |
-| 3 (Dec 15–21) | Forecast: baseline → LightGBM (hour, weekday, temp, wind, load) | MAE vs seasonal-naive reported in README |
-| 4 (Dec 22–Jan 4) | Dashboard + savings calc, deploy live (Streamlit Community Cloud) | Public link works on phone |
-| 5 (Jan 5–11) | MCP server + polish README, screenshots, CV bullet with real numbers | Agent can answer "cheapest 3h tomorrow"; repo public |
+Week 1 slipped (Dec 1–7 untouched), so everything shifts one week and the MCP week merges into polish.
+
+| Week | Focus | Done when | Status |
+|---|---|---|---|
+| 1 (Dec 7–13) | Price ingest for real: ENTSO-E parser, porssisahko fallback, CLI, local Postgres | `python -m elec.ingest.prices` fills `spot_price` on my Mac; 1-year ENTSO-E backfill done; CI green on GitHub | ✅ runs locally (keyless via sahkotin); ENTSO-E key still pending |
+| 2 (Dec 14–20) | Fingrid + FMI ingest, hosted Postgres, daily cron live | All 3 sources in DB, cron writing every day | 🟡 prices + FMI in DB, Fingrid needs key, cron needs hosted DB |
+| 3 (Dec 21–Jan 3) | Forecast: seasonal-naive → LightGBM (hour, weekday, temp, wind, load) | MAE vs baseline in README | ✅ pulled forward: 44.1 vs 57.9 €/MWh (70 d to 15 Dec) |
+| 4 (Jan 4–10) | Dashboard + savings calc, deploy (Streamlit Community Cloud) | Public link works on phone | 🟡 dashboard done + phone-checked locally; not deployed |
+| 5 (Jan 11–17) | MCP server, README polish, screenshots, CV bullet with real numbers | Agent answers "cheapest 3h tomorrow"; repo public | 🟡 MCP server works over stdio; polish + publish left |
 
 Rule: something visible every week. Cut scope, not the deadline.
+If short on time: drop FMI weather first, then LightGBM (ship baseline + dashboard + MCP).

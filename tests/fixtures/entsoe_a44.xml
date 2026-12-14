@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Trimmed, hand-made A44 sample: 1 hour at PT15M with an omitted point (A03), plus the same hour at PT60M -->
+<Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
+  <mRID>fixture</mRID>
+  <type>A44</type>
+  <TimeSeries>
+    <mRID>1</mRID>
+    <businessType>A62</businessType>
+    <in_Domain.mRID codingScheme="A01">10YFI-1--------U</in_Domain.mRID>
+    <currency_Unit.name>EUR</currency_Unit.name>
+    <price_Measure_Unit.name>MWH</price_Measure_Unit.name>
+    <curveType>A03</curveType>
+    <Period>
+      <timeInterval>
+        <start>2026-12-06T23:00Z</start>
+        <end>2026-12-07T00:00Z</end>
+      </timeInterval>
+      <resolution>PT15M</resolution>
+      <Point><position>1</position><price.amount>40.50</price.amount></Point>
+      <Point><position>2</position><price.amount>38.00</price.amount></Point>
+      <!-- position 3 omitted: same as position 2 -->
+      <Point><position>4</position><price.amount>-1.25</price.amount></Point>
+    </Period>
+  </TimeSeries>
+  <TimeSeries>
+    <mRID>2</mRID>
+    <businessType>A62</businessType>
+    <curveType>A03</curveType>
+    <Period>
+      <timeInterval>
+        <start>2026-12-06T23:00Z</start>
+        <end>2026-12-07T01:00Z</end>
+      </timeInterval>
+      <resolution>PT60M</resolution>
+      <Point><position>1</position><price.amount>28.81</price.amount></Point>
+      <Point><position>2</position><price.amount>55.00</price.amount></Point>
+    </Period>
+  </TimeSeries>
+</Publication_MarketDocument>
