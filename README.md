@@ -2,7 +2,7 @@
 
 > Finnish electricity spot price pipeline + next-day forecast dashboard, with an MCP server so AI agents can query the data.
 
-**Status:** 🔨 building — runs end-to-end locally on real data  ·  **Started:** 2026-11-30  ·  **Live demo:** _TODO (Streamlit Community Cloud)_
+**Status:** 🔨 building — live, updated daily  ·  **Started:** 2026-11-30  ·  **Live demo:** [fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app](https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app)
 
 ![Dashboard](docs/img/dashboard.png)
 

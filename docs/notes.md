@@ -7,6 +7,8 @@
 - 2026-12-15: ENTSO-E token in; backfill 2025-01-01 → 2026-12-16 (68,636 slots, all `entsoe` now). Hourly (pre-Oct-2025) prices spread over their 4 quarters on ingest; sahkotin's quarters matched ENTSO-E exactly (19,650/19,650). Backtest on ENTSO-E data (8 Oct – 16 Dec): MAE 43.0 vs 58.3 yesterday-naive vs 69.8 seasonal-naive. Daily pipeline green with `auto` → entsoe. 29 tests
 - 2026-12-15: Fingrid key in; datasets 124/75 confirmed (both 15 min); backfill 2025-01-01 → now (~68.5k rows each). Fixed pagination (API only sends `nextPage` on page 1 → stopped at 40k rows). Grid actuals as features: MAE 45.3 vs 42.8 without → disabled (`USE_GRID_ACTUALS`). Pipeline creates missing tables (`ensure_schema`) for the hosted DB. 30 tests
 - 2026-12-15: Neon (project polished-night-77944447, eu-central-1, Postgres 18) linked with `neon init`; local data copied over (pg_dump → psql, row counts match); daily pipeline runs green against Neon via the pooled URL
+- 2026-12-15: GitHub secrets set, first `ingest.yml` run green on Neon. Dashboard deployed to Streamlit Community Cloud (root `requirements.txt` = `.[dashboard]`, secret `DATABASE_URL`, Python 3.12)
+- 2026-12-15: dashboard redesigned as a trading terminal: ticker header, hourly OHLC candles (hollow up / filled down, DST-safe via `analysis/market.py`), timeframe + interval toolbar, forecast as dashed projection, last-price tag, Fingrid wind/load panel, next-hours ladder, session stats, tabs (forecast, accuracy, heatmap, savings); light/dark follow the system with a validated palette. 35 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -38,5 +40,5 @@
 - [x] Push repo to GitHub (private), CI green (2026-12-15)
 - [x] Hosted Postgres (Neon), filled (2026-12-15)
 - [ ] GitHub secrets `DATABASE_URL`, `ENTSOE_API_KEY`, `FINGRID_API_KEY` → first cron run, then 3 green days in a row (M2)
-- [ ] Deploy dashboard to Streamlit Community Cloud → live link in README
+- [x] Dashboard deployed to Streamlit Community Cloud → https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app (2026-12-15; private like the repo for now)
 - [ ] Fingrid forecasts (165 consumption, 245 wind) as features — check what was known at T-1 09:00 (leakage!)
