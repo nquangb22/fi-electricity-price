@@ -1,0 +1,3 @@
+# For Streamlit Community Cloud: installs this package (src/elec) + the dashboard extras.
+# Local development uses pyproject.toml directly: pip install -e ".[dev,ml,dashboard,mcp]"
+.[dashboard]

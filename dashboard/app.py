@@ -272,6 +272,6 @@ except ValueError as e:
     st.info(f"Not enough data for the calculator: {e}")
 
 st.divider()
-st.caption("Sources: day-ahead prices via sahkotin.fi / porssisahko.net (ENTSO-E when a key is "
-           "configured), weather FMI open data. Wholesale prices exclude retailer margin, "
-           "transfer and tax. Code: fi-electricity-price.")
+st.caption("Sources: day-ahead prices ENTSO-E Transparency Platform (fallback sahkotin.fi / "
+           "porssisahko.net), weather FMI open data, grid data Fingrid. Wholesale prices exclude "
+           "retailer margin, transfer and tax. Code: fi-electricity-price.")
