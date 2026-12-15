@@ -24,24 +24,25 @@ st.set_page_config(page_title="FI electricity prices", page_icon="⚡", layout="
 # Palette: validated categorical slots (blue, orange, aqua, red, violet) for both modes.
 # Candles: up = hollow aqua, down = filled red — shape is the second channel for CVD.
 
+# Text never depends on the detected theme: it inherits the colour of whatever theme the
+# browser actually shows (CSS `inherit`, Plotly via theme="streamlit"). If detection were
+# wrong or late we'd get dark text on a dark page. DARK only fine-tunes series hues and the
+# heatmap ramp, where a wrong guess still stays readable.
 DARK = (st.context.theme.type or "light") == "dark"
 T = {
-    "ink": "#f0efec" if DARK else "#0b0b0b",
-    "ink2": "#c3c2b7" if DARK else "#52514e",
-    "muted": "#898781",
-    "grid": "#2c2c2a" if DARK else "#e1e0d9",
-    "axis": "#383835" if DARK else "#c3c2b7",
-    "border": "rgba(255,255,255,0.10)" if DARK else "rgba(11,11,11,0.10)",
-    "panel": "rgba(255,255,255,0.03)" if DARK else "rgba(11,11,11,0.02)",
-    "tip": "#1a1a19" if DARK else "#fcfcfb",
+    "muted": "#898781",                        # mid grey: readable on white and on black
+    "grid": "rgba(128,128,128,0.18)",
+    "axis": "rgba(128,128,128,0.35)",
+    "border": "rgba(128,128,128,0.28)",
+    "panel": "rgba(128,128,128,0.06)",
+    "mid": "rgba(128,128,128,0.45)",           # diverging midpoint (ladder bars)
+    "good": "#0ca30c",                         # up-move text: status green, >=3:1 on both surfaces
+    "bad": "#d03b3b",                          # down-move text: status red, >=3:1 on both surfaces
     "price": "#3987e5" if DARK else "#2a78d6",
     "forecast": "#d95926" if DARK else "#eb6834",
     "up": "#199e70" if DARK else "#1baf7a",
     "down": "#e66767" if DARK else "#e34948",
     "wind": "#9085e9" if DARK else "#6250d6",
-    "good": "#0ca30c" if DARK else "#006300",     # delta text: price fell (good for buyers)
-    "bad": "#e66767" if DARK else "#d03b3b",      # delta text: price rose
-    "mid": "#383835" if DARK else "#f0efec",      # diverging midpoint
 }
 # Sequential blue ramp (light → dark); in dark mode the low end sits near the surface.
 BLUE_RAMP = ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]
@@ -50,27 +51,28 @@ SEQ = BLUE_RAMP[::-1] if DARK else BLUE_RAMP
 st.markdown(f"""
 <style>
 .block-container {{ padding-top: 2.4rem; padding-bottom: 2rem; }}
+.tk, .panel {{ color: inherit; border:1px solid {T['border']}; border-radius:12px;
+              background:{T['panel']}; }}
 .tk {{ display:flex; flex-wrap:wrap; gap:1.2rem 2.4rem; align-items:flex-end;
-      padding: 1rem 1.2rem; border:1px solid {T['border']}; border-radius:12px;
-      background:{T['panel']}; margin-bottom: .8rem; }}
-.tk .sym {{ font-weight:700; letter-spacing:.04em; color:{T['ink']}; font-size:.95rem; }}
-.tk .sub {{ color:{T['muted']}; font-size:.78rem; }}
-.tk .px {{ font-size:3rem; font-weight:650; line-height:1; color:{T['ink']}; }}
-.tk .unit {{ color:{T['ink2']}; font-size:1rem; margin-left:.35rem; }}
+      padding: 1rem 1.2rem; margin-bottom: .8rem; }}
+.tk .sym {{ font-weight:700; letter-spacing:.04em; font-size:.95rem; }}
+.tk .sub {{ opacity:.6; font-size:.78rem; }}
+.tk .px {{ font-size:3rem; font-weight:650; line-height:1; }}
+.tk .unit {{ opacity:.75; font-size:1rem; margin-left:.35rem; }}
 .tk .chg {{ font-size:1rem; font-weight:600; margin-left:.8rem; }}
 .tk .cells {{ display:flex; flex-wrap:wrap; gap:.6rem 1.8rem; }}
-.tk .cell .k {{ color:{T['muted']}; font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }}
-.tk .cell .v {{ color:{T['ink']}; font-size:1.05rem; font-weight:600; }}
-.panel {{ border:1px solid {T['border']}; border-radius:12px; background:{T['panel']};
-         padding:.8rem .9rem; margin-bottom:.8rem; }}
+.tk .cell .k {{ opacity:.6; font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }}
+.tk .cell .v {{ font-size:1.05rem; font-weight:600; }}
+.dim {{ opacity:.6; font-size:.85em; font-weight:400; }}
+.panel {{ padding:.8rem .9rem; margin-bottom:.8rem; }}
 .panel h4 {{ margin:0 0 .5rem 0; font-size:.78rem; text-transform:uppercase; letter-spacing:.06em;
-            color:{T['muted']}; font-weight:600; }}
+            opacity:.6; font-weight:600; color: inherit; }}
 .panel table {{ width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }}
-.panel td {{ padding:.18rem 0; color:{T['ink']}; font-size:.88rem; border:none; }}
-.panel td.k {{ color:{T['ink2']}; }}
+.panel td {{ padding:.18rem 0; color: inherit; font-size:.88rem; border:none; }}
+.panel td.k {{ opacity:.75; }}
 .panel td.r {{ text-align:right; }}
 .bar {{ height:6px; border-radius:3px; }}
-.legend-note {{ color:{T['muted']}; font-size:.75rem; margin-top:.4rem; }}
+.legend-note {{ opacity:.6; font-size:.75rem; margin-top:.4rem; }}
 </style>""", unsafe_allow_html=True)
 
 
@@ -206,7 +208,7 @@ if best:
     day_lbl = "today" if best["start"].tz_convert(TZ).normalize().tz_localize(None) == today \
         else f"{best['start'].tz_convert(TZ):%a}"
     cells.append(cell(f"Best {hours} h ahead", f"{hm(best['start'])}–{hm(best['end'])} "
-                      f'<span style="color:{T["muted"]};font-size:.85rem">{day_lbl}</span>'))
+                      f'<span class="dim">{day_lbl}</span>'))
 
 pct_txt = f" ({pct:+.1%})" if np.isfinite(pct) and abs(prev) > 0.5 else ""
 ticker.markdown(f"""
@@ -234,13 +236,11 @@ CONFIG = {"displayModeBar": False, "scrollZoom": False}
 def style(fig: go.Figure, height: int, legend: bool = True) -> go.Figure:
     fig.update_layout(
         height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font={"family": FONT, "color": T["ink2"], "size": 12},
+        font={"family": FONT, "size": 12},
         margin={"l": 8, "r": 64, "t": 28 if legend else 8, "b": 8},
         hovermode="x unified", showlegend=legend,
-        hoverlabel={"bgcolor": T["tip"], "font": {"color": T["ink"], "family": FONT},
-                    "bordercolor": T["border"]},
         legend={"orientation": "h", "x": 0, "y": 1.0, "yanchor": "bottom", "traceorder": "normal",
-                "font": {"color": T["ink2"]}, "bgcolor": "rgba(0,0,0,0)"},
+                "bgcolor": "rgba(0,0,0,0)"},
     )
     fig.update_xaxes(showgrid=False, linecolor=T["axis"], tickcolor=T["axis"],
                      tickfont={"color": T["muted"]}, showspikes=True, spikemode="across",
@@ -354,7 +354,7 @@ with main:
     fig.update_yaxes(title={"text": unit, "font": {"color": T["muted"], "size": 11}}, row=1, col=1)
     fig.update_yaxes(title={"text": "MW", "font": {"color": T["muted"], "size": 11}},
                      tickformat="~s", row=2, col=1)
-    st.plotly_chart(fig, width="stretch", theme=None, config=CONFIG)
+    st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
     if not tomorrow_out:
         st.caption("Tomorrow's prices are published around **14:00** Finnish time — until then "
                    "the dashed orange line is the model's forecast.")
@@ -391,8 +391,7 @@ with side:
                 f'<td style="width:45%"><div class="bar" style="width:{width:.0f}%;'
                 f'background:{col}"></div></td><td class="r">{num(v)}</td></tr>')
         st.markdown(f'<div class="panel"><h4>Next hours · avg {unit}</h4><table>{"".join(rows)}'
-                    f'</table><div class="legend-note">Bar: <span style="color:{T["ink2"]}">'
-                    f'blue</span> below today\'s average, <span style="color:{T["ink2"]}">red</span>'
+                    f'</table><div class="legend-note">Bar: <b>blue</b> below today\'s average, <b>red</b>'
                     f' above · ◆ best {hours} h window</div></div>', unsafe_allow_html=True)
 
     if st_today:   # one compact session table: today | tomorrow
@@ -402,7 +401,7 @@ with side:
             return fmt(stats[key]) if stats else "–"
 
         def at(stats, key):
-            return (f' <span style="color:{T["muted"]};font-size:.75rem">{hm(stats[key])}</span>'
+            return (f' <span class="dim">{hm(stats[key])}</span>'
                     if stats else "")
 
         head = (f'<tr><td></td><td class="r k">{today:%a %d}</td>'
@@ -450,9 +449,9 @@ with tab_fc:
         fig.add_vrect(x0=wf["start"].tz_convert(TZ), x1=wf["end"].tz_convert(TZ),
                       fillcolor=T["muted"], opacity=0.13, line_width=0, layer="below",
                       annotation={"text": f"likely cheapest {hours} h",
-                                  "font": {"size": 11, "color": T["ink2"]}},
+                                  "font": {"size": 11, "color": T["muted"]}},
                       annotation_position="top left")
-        st.plotly_chart(style(fig, 320), width="stretch", theme=None, config=CONFIG)
+        st.plotly_chart(style(fig, 320), width="stretch", theme="streamlit", config=CONFIG)
         st.caption(f"Issued {issued.tz_convert(TZ):%a %d %b %H:%M}, before the day's auction "
                    "result. The band is P10–P90 — it covered only ~57 % of real prices in the "
                    "backtest, so treat it as indicative.")
@@ -486,7 +485,7 @@ with tab_acc:
                                  line={"color": T["price"], "width": 1.5}, line_shape="hv"))
         fig.add_trace(go.Scatter(x=x, y=conv(wide[MODEL]), name="Model forecast",
                                  line={"color": T["forecast"], "width": 1.5}, line_shape="hv"))
-        st.plotly_chart(style(fig, 320), width="stretch", theme=None, config=CONFIG)
+        st.plotly_chart(style(fig, 320), width="stretch", theme="streamlit", config=CONFIG)
 
         err = (pd.concat([actual.rename("a"), wide], axis=1).dropna(subset=["a", MODEL]))
         err.index = err.index.tz_convert(TZ)
@@ -504,7 +503,7 @@ with tab_acc:
         style(fig, 240)
         fig.update_layout(barmode="group", bargap=0.45, bargroupgap=0.12)
         fig.update_yaxes(title={"text": "daily MAE €/MWh", "font": {"color": T["muted"], "size": 11}})
-        st.plotly_chart(fig, width="stretch", theme=None, config=CONFIG)
+        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
         st.caption("MAE = average size of the miss per 15-min slot (wholesale €/MWh). Forecasts "
                    "are issued at 09:00 UTC the day before, before prices are published — "
                    "walk-forward, no peeking.")
@@ -534,10 +533,9 @@ with tab_heat:
         fig.update_xaxes(type="category", tickfont={"color": T["muted"]}, showticklabels=True)
         fig.update_yaxes(showspikes=False, autorange="reversed", side="left", showgrid=False,
                          type="category", tickfont={"color": T["muted"]}, ticks="")
-        st.plotly_chart(fig, width="stretch", theme=None, config=CONFIG)
-        st.caption(f"Hourly average price, last 30 days. {'Brighter' if DARK else 'Darker'} = "
-                   "more expensive (colour scale clipped at the 2nd–98th percentile so spikes "
-                   "don't wash it out).")
+        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
+        st.caption("Hourly average price, last 30 days. Read the colour against the scale on "
+                   "the right (clipped at the 2nd–98th percentile so spikes don't wash it out).")
 
 with tab_save:
     cc = st.columns(2)
@@ -563,7 +561,7 @@ with tab_save:
         style(fig, 240, legend=False)
         fig.update_layout(bargap=0.45)
         fig.update_yaxes(title={"text": "€ saved per day", "font": {"color": T["muted"], "size": 11}})
-        st.plotly_chart(fig, width="stretch", theme=None, config=CONFIG)
+        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
         st.caption(f"Running {kwh} kWh/day in each day's cheapest {hours} h window instead of at "
                    "the day-average price. Includes VAT; transfer fees and electricity tax are per "
                    "kWh, so they don't change when you shift load.")
