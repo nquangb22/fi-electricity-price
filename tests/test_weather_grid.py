@@ -43,3 +43,36 @@ def test_fingrid_rejects_changed_format():
         parse_fingrid({"rows": []}, "x")
     with pytest.raises(ValueError, match="missing fields"):
         parse_fingrid({"data": [{"time": "x"}]}, "x")
+
+
+def test_fingrid_follows_pages_without_next_page(monkeypatch):
+    """Real API: only page 1 has nextPage/lastPage; later pages just have currentPage."""
+    from elec.ingest import grid, http
+
+    monkeypatch.setattr(grid, "PAGE_SIZE", 2)
+    monkeypatch.setattr(grid.time, "sleep", lambda s: None)
+    t = pd.date_range("2026-12-01", periods=5, freq="15min", tz="UTC")
+    pages = {
+        1: {"data": [{"startTime": t[0].isoformat(), "value": 1}, {"startTime": t[1].isoformat(), "value": 2}],
+            "pagination": {"nextPage": 2, "lastPage": 3, "currentPage": 1}},
+        2: {"data": [{"startTime": t[2].isoformat(), "value": 3}, {"startTime": t[3].isoformat(), "value": 4}],
+            "pagination": {"currentPage": 2}},
+        3: {"data": [{"startTime": t[4].isoformat(), "value": 5}], "pagination": {"currentPage": 3}},
+    }
+    calls = []
+
+    class Resp:
+        def __init__(self, j):
+            self._j = j
+
+        def json(self):
+            return self._j
+
+    def fake_get(url, params=None, headers=None, **kw):
+        calls.append(params["page"])
+        return Resp(pages[params["page"]])
+
+    monkeypatch.setattr(http, "get", fake_get)
+    df = grid.fetch_dataset(124, "2026-12-01", "2026-12-02", "consumption_mw", api_key="k")
+    assert calls == [1, 2, 3]
+    assert list(df["value"]) == [1, 2, 3, 4, 5]

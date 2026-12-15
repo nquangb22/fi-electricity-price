@@ -13,6 +13,7 @@ import argparse
 import sys
 import traceback
 
+from elec.db.conn import ensure_schema
 from elec.forecast import model
 from elec.ingest import grid, prices, weather
 
@@ -23,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--skip-forecast", action="store_true")
     a = p.parse_args(argv)
 
+    ensure_schema()   # no-op on an existing DB; creates the tables on a fresh hosted one
     steps = [
         ("prices", lambda: prices.run(start=a.backfill)),
         ("weather", lambda: weather.run(start=a.backfill)),

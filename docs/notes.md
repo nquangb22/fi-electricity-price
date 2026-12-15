@@ -5,6 +5,7 @@
 - 2026-12-07: ENTSO-E A44 parser (15-min + hourly, A03 gap fill, error docs), porssisahko parser (VAT removed), ingest CLI with --dry-run / backfill, validation, 11 tests green
 - 2026-12-13: everything wired end-to-end on real data: sahkotin backfill (68k slots since 2025-01-01), FMI weather, Fingrid client (untested, no key), HistGB forecast + walk-forward backtest (MAE 42.9 vs 55.9 yesterday-naive vs 69.9 seasonal-naive, 70 days), dashboard (all FR-27…31), MCP server (4 tools, tested over stdio), daily `elec.pipeline`, 28 tests green
 - 2026-12-15: ENTSO-E token in; backfill 2025-01-01 → 2026-12-16 (68,636 slots, all `entsoe` now). Hourly (pre-Oct-2025) prices spread over their 4 quarters on ingest; sahkotin's quarters matched ENTSO-E exactly (19,650/19,650). Backtest on ENTSO-E data (8 Oct – 16 Dec): MAE 43.0 vs 58.3 yesterday-naive vs 69.8 seasonal-naive. Daily pipeline green with `auto` → entsoe. 29 tests
+- 2026-12-15: Fingrid key in; datasets 124/75 confirmed (both 15 min); backfill 2025-01-01 → now (~68.5k rows each). Fixed pagination (API only sends `nextPage` on page 1 → stopped at 40k rows). Grid actuals as features: MAE 45.3 vs 42.8 without → disabled (`USE_GRID_ACTUALS`). Pipeline creates missing tables (`ensure_schema`) for the hosted DB. 30 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -19,6 +20,7 @@
 | 2026-12-13 | Add yesterday-naive as a second baseline | Seasonal-naive (7 d) alone is too easy to beat; report against the strongest naive |
 | 2026-12-13 | Savings reported in € incl. VAT on the wholesale spread only | Transfer + tax are per kWh, so they cancel when shifting load |
 | 2026-12-15 | Store hourly ENTSO-E prices (before 1 Oct 2025) as 4 × 15-min rows | Keeps one uniform 96-slot grid for lags, features and the dashboard; an hourly price applies to the whole hour anyway |
+| 2026-12-15 | Don't feed Fingrid *actuals* to the model | Backtest got worse (45.3 vs 42.8 MAE): load/wind up to 09:00 the day before say little about tomorrow; forecasts should |
 | 2026-12-13 | MCP SDK 2.x (`MCPServer`), tools raise SDK `ToolError` | 2.x renamed FastMCP; other exceptions are hidden from the agent as a generic error |
 
 ## Open questions
@@ -30,9 +32,9 @@
 ## Next steps
 - [x] ENTSO-E API token → 1-year+ backfill done (2026-12-15)
 - [ ] `gh secret set ENTSOE_API_KEY` so the cron uses ENTSO-E too
-- [ ] Register on data.fingrid.fi for an API key
+- [x] Fingrid API key → 124/75 verified, backfilled (2026-12-15)
 - [x] `docker compose up -d db` + first `--dry-run`, then real ingest
-- [ ] Push repo to GitHub (private), check CI goes green
+- [x] Push repo to GitHub (private), CI green (2026-12-15)
 - [ ] Hosted Postgres + GitHub secret `DATABASE_URL`, enable the cron
 - [ ] Deploy dashboard to Streamlit Community Cloud → live link in README
-- [ ] Fingrid key → verify dataset IDs 124/75, backfill, re-run backtest
+- [ ] Fingrid forecasts (165 consumption, 245 wind) as features — check what was known at T-1 09:00 (leakage!)

@@ -28,6 +28,10 @@ TZ = "Europe/Helsinki"
 MODEL = "hgb_v1"
 ISSUE_HOUR_UTC = 9
 QUANTILES = {"p10": 0.1, "p90": 0.9}
+# Fingrid *actuals* (load, wind) as of the issue time made the 70-day backtest worse
+# (MAE 45.3 vs 43.0 without them, 2026-12-15): they say little about tomorrow. Kept in the DB;
+# the useful signal should be Fingrid's day-ahead *forecasts* — see docs/notes.md.
+USE_GRID_ACTUALS = False
 # Fixed-date Finnish public holidays (moving ones — Easter, Midsummer, Ascension — not yet)
 FIXED_HOLIDAYS = {(1, 1), (1, 6), (5, 1), (12, 6), (12, 24), (12, 25), (12, 26)}
 
@@ -255,7 +259,8 @@ def _load_all():
 
     start, end = pd.Timestamp("2015-01-01", tz="UTC"), pd.Timestamp.now(tz="UTC") \
         + pd.Timedelta(days=3)
-    return load_prices(start, end), load_weather(start, end), load_grid(start, end)
+    grid = load_grid(start, end) if USE_GRID_ACTUALS else pd.DataFrame()
+    return load_prices(start, end), load_weather(start, end), grid
 
 
 def predict_next(day=None, dry_run: bool = False) -> pd.DataFrame:

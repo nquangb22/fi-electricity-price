@@ -22,7 +22,7 @@ before — i.e. *before* the day-ahead auction result is known. Retrained weekly
 
 | Model | MAE (€/MWh) | RMSE | 3 h window regret¹ |
 |---|---:|---:|---:|
-| **hgb_v1** (HistGradientBoosting) | **43.0** | **70.0** | **10.2** |
+| **hgb_v1** (HistGradientBoosting) | **42.8** | **70.0** | **10.2** |
 | Baseline: same slot yesterday | 58.3 | 92.5 | 15.5 |
 | Baseline: same slot last week (seasonal-naive) | 69.8 | 102.9 | 14.9 |
 
@@ -34,7 +34,8 @@ before — i.e. *before* the day-ahead auction result is known. Retrained weekly
 Honest caveats:
 - The P10–P90 band covers only **57 %** of actual prices (should be ~80 %) — intervals are too narrow, treat them as indicative.
 - Autumn 2026 prices were very volatile (0 → 400 €/MWh spikes); the model sees only *past* weather, not weather forecasts, so it can't anticipate a windless cold day.
-- No Fingrid key yet → no consumption / wind-production features.
+- Fingrid consumption / wind *actuals* (as of the issue time) were tried as features and made MAE worse
+  (45.3 vs 42.8), so they're stored but not used. Fingrid's own day-ahead forecasts are the next thing to try.
 
 **Savings:** running 10 kWh/day (≈ EV charging) in each day's cheapest 3 h window instead of at the
 day-average price saved **≈ 15 €/month** (incl. VAT) over the last 30 days. Transfer fees and

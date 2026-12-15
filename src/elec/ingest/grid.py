@@ -28,6 +28,7 @@ load_dotenv()
 API_URL = "https://data.fingrid.fi/api/datasets/{id}/data"
 DATASETS = {"consumption_mw": 124, "wind_mw": 75}
 COLUMNS = ["ts_utc", "metric", "value"]
+PAGE_SIZE = 20000
 
 
 def parse_fingrid(payload: dict, metric: str) -> pd.DataFrame:
@@ -55,18 +56,20 @@ def fetch_dataset(dataset_id: int, start: str, end: str, metric: str = "value",
     api_key = api_key or os.environ.get("FINGRID_API_KEY")
     if not api_key:
         raise RuntimeError("FINGRID_API_KEY missing — add it to .env")
-    rows, page = [], 1
+    rows, page, last_page = [], 1, None
     while True:
         params = {"startTime": pd.Timestamp(start, tz="UTC").isoformat(),
                   "endTime": pd.Timestamp(end, tz="UTC").isoformat(),
-                  "format": "json", "pageSize": 20000, "page": page, "sortOrder": "asc"}
+                  "format": "json", "pageSize": PAGE_SIZE, "page": page, "sortOrder": "asc"}
         payload = get(API_URL.format(id=dataset_id), params=params,
                       headers={"x-api-key": api_key}).json()
-        rows.extend(payload.get("data", []))
-        pag = payload.get("pagination") or {}
-        if not pag.get("nextPage"):
+        batch = payload.get("data", [])
+        rows.extend(batch)
+        # only page 1 carries nextPage/lastPage, so stop on a short page (or lastPage)
+        last_page = last_page or (payload.get("pagination") or {}).get("lastPage")
+        if len(batch) < PAGE_SIZE or (last_page and page >= last_page):
             break
-        page = pag["nextPage"]
+        page += 1
         time.sleep(2)            # free tier is rate limited (~10 req/min)
     return parse_fingrid({"data": rows}, metric)
 

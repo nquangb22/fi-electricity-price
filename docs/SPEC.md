@@ -78,9 +78,9 @@ Priority: **M** = must (v1), **S** = should, **C** = could.
 | FR-5 | ENTSO-E data must never be overwritten by porssisahko data (generalised: entsoe > sahkotin > porssisahko) | M | ✅ |
 | FR-6 | Validate before writing: no nulls, unique timestamps, prices within −600…+5000 EUR/MWh | M | ✅ code |
 | FR-7 | Upserts are idempotent — re-running the same day changes nothing | M | ✅ code |
-| FR-8 | Fetch Fingrid consumption and wind production (15-min) | M | 🟡 code + tests, needs API key + dataset ID check |
+| FR-8 | Fetch Fingrid consumption and wind production (15-min) | M | ✅ datasets 124 + 75, backfilled |
 | FR-9 | Fetch FMI temperature + wind for at least Helsinki-Vantaa and one coastal station | S | ✅ Helsinki-Vantaa + Kemi Ajos |
-| FR-10 | Backfill at least 12 months of history for all sources | M | ✅ prices + weather since 2025-01-01; grid pending key |
+| FR-10 | Backfill at least 12 months of history for all sources | M | ✅ all sources since 2025-01-01 |
 | FR-11 | CLI: `python -m elec.ingest.<source> [--start] [--end] [--dry-run]` | M | ✅ all + `elec.pipeline` |
 
 ### 5.2 Storage
@@ -253,7 +253,7 @@ metric, clone the repo and run it locally in under 10 minutes.
 
 ## 14. Open questions
 
-> **Update 2026-12-15:** ENTSO-E token received; backfill done, all stored prices are now `entsoe`.
+> **Update 2026-12-15:** ENTSO-E token received; backfill done, all stored prices are now `entsoe`. Q3 answered: actuals 124 (consumption, 15 min) + 75 (wind, 15 min); forecasts 165 (consumption, daily) / 245 (wind, every 15 min) are candidates for model features.
 >
 > **Update 2026-12-13:** Q1 answered — porssisahko v1 = hourly averages, v2 = 15-min (now default). Q4 answered — both, with a toggle (dashboard default c/kWh incl. VAT). Q3 has a proposal (124 consumption, 75 wind) to verify once the key arrives.
 
