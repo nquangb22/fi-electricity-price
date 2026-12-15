@@ -4,6 +4,7 @@
 - 2026-11-30: project created from template, skeleton + tests
 - 2026-12-07: ENTSO-E A44 parser (15-min + hourly, A03 gap fill, error docs), porssisahko parser (VAT removed), ingest CLI with --dry-run / backfill, validation, 11 tests green
 - 2026-12-13: everything wired end-to-end on real data: sahkotin backfill (68k slots since 2025-01-01), FMI weather, Fingrid client (untested, no key), HistGB forecast + walk-forward backtest (MAE 42.9 vs 55.9 yesterday-naive vs 69.9 seasonal-naive, 70 days), dashboard (all FR-27…31), MCP server (4 tools, tested over stdio), daily `elec.pipeline`, 28 tests green
+- 2026-12-15: ENTSO-E token in; backfill 2025-01-01 → 2026-12-16 (68,636 slots, all `entsoe` now). Hourly (pre-Oct-2025) prices spread over their 4 quarters on ingest; sahkotin's quarters matched ENTSO-E exactly (19,650/19,650). Backtest on ENTSO-E data (8 Oct – 16 Dec): MAE 43.0 vs 58.3 yesterday-naive vs 69.8 seasonal-naive. Daily pipeline green with `auto` → entsoe. 29 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -17,16 +18,18 @@
 | 2026-12-13 | Lags matched on Helsinki wall-clock slot, not UTC −24 h | DST weeks would otherwise shift the daily profile by an hour |
 | 2026-12-13 | Add yesterday-naive as a second baseline | Seasonal-naive (7 d) alone is too easy to beat; report against the strongest naive |
 | 2026-12-13 | Savings reported in € incl. VAT on the wholesale spread only | Transfer + tax are per kWh, so they cancel when shifting load |
+| 2026-12-15 | Store hourly ENTSO-E prices (before 1 Oct 2025) as 4 × 15-min rows | Keeps one uniform 96-slot grid for lags, features and the dashboard; an hourly price applies to the whole hour anyway |
 | 2026-12-13 | MCP SDK 2.x (`MCPServer`), tools raise SDK `ToolError` | 2.x renamed FastMCP; other exceptions are hidden from the agent as a generic error |
 
 ## Open questions
 - ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
 - Hosted Postgres: Neon vs Supabase free tier?
-- P10–P90 band only covers 52 % in backtest → calibrate (conformal on recent residuals)?
+- P10–P90 band only covers 57 % in backtest → calibrate (conformal on recent residuals)?
 - Weather *forecasts* as features (FMI forecast / Open-Meteo historical-forecast archive) — biggest expected model gain
 
 ## Next steps
-- [ ] Register on ENTSO-E Transparency, email transparency@entsoe.eu for API token
+- [x] ENTSO-E API token → 1-year+ backfill done (2026-12-15)
+- [ ] `gh secret set ENTSOE_API_KEY` so the cron uses ENTSO-E too
 - [ ] Register on data.fingrid.fi for an API key
 - [x] `docker compose up -d db` + first `--dry-run`, then real ingest
 - [ ] Push repo to GitHub (private), check CI goes green

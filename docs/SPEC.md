@@ -71,8 +71,8 @@ Priority: **M** = must (v1), **S** = should, **C** = could.
 
 | ID | Requirement | Pri | Status |
 |---|---|---|---|
-| FR-1 | Fetch FI day-ahead prices from ENTSO-E (A44) for any date range, chunked ≤ 1 year per request | M | ✅ code |
-| FR-2 | Handle both PT15M and PT60M resolutions; when both exist for a slot, keep PT15M | M | ✅ code |
+| FR-1 | Fetch FI day-ahead prices from ENTSO-E (A44) for any date range, chunked ≤ 1 year per request | M | ✅ backfilled since 2025-01-01 |
+| FR-2 | Handle both PT15M and PT60M resolutions; when both exist for a slot, keep PT15M | M | ✅ (PT60M stored as 4 × 15-min) |
 | FR-3 | Forward-fill points omitted by curveType A03 | M | ✅ code |
 | FR-4 | Fetch latest prices from porssisahko.net without a key as fallback; convert c/kWh incl. VAT → EUR/MWh excl. VAT | M | ✅ v2 (15-min) |
 | FR-5 | ENTSO-E data must never be overwritten by porssisahko data (generalised: entsoe > sahkotin > porssisahko) | M | ✅ |
@@ -253,6 +253,8 @@ metric, clone the repo and run it locally in under 10 minutes.
 
 ## 14. Open questions
 
+> **Update 2026-12-15:** ENTSO-E token received; backfill done, all stored prices are now `entsoe`.
+>
 > **Update 2026-12-13:** Q1 answered — porssisahko v1 = hourly averages, v2 = 15-min (now default). Q4 answered — both, with a toggle (dashboard default c/kWh incl. VAT). Q3 has a proposal (124 consumption, 75 wind) to verify once the key arrives.
 
 1. Does porssisahko v1 return 15-min or hourly averages now? → check on first real run.

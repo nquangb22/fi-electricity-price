@@ -118,10 +118,31 @@ def fetch_sahkotin(start: str, end: str) -> pd.DataFrame:
     return df.drop_duplicates("ts_utc").reset_index(drop=True)
 
 
+QUARTER = pd.Timedelta(minutes=15)
+
+
+def to_quarter_grid(df: pd.DataFrame) -> pd.DataFrame:
+    """Store every price on the 15-min grid. Before 1 Oct 2025 ENTSO-E prices are hourly
+    (PT60M) and apply to the whole hour, so each one is repeated for its 4 quarters
+    (same as sahkotin's `quarter` output). A native 15-min price beats a spread-out one."""
+    from elec.ingest.entsoe import _RES
+
+    if df.empty:
+        return df
+    step = df["resolution"].map(_RES)
+    reps = (step // QUARTER).astype(int)
+    out = df.loc[df.index.repeat(reps)].assign(_step=step.loc[df.index.repeat(reps)])
+    out["ts_utc"] = out["ts_utc"] + out.groupby(level=0).cumcount() * QUARTER
+    return (out.sort_values(["ts_utc", "_step"])
+               .drop_duplicates("ts_utc", keep="first")
+               .drop(columns="_step")
+               .reset_index(drop=True))
+
+
 def fetch_entsoe(start: str, end: str) -> pd.DataFrame:
     from elec.ingest.entsoe import fetch_day_ahead
 
-    df = fetch_day_ahead(pd.Timestamp(start), pd.Timestamp(end))
+    df = to_quarter_grid(fetch_day_ahead(pd.Timestamp(start), pd.Timestamp(end)))
     df["source"] = "entsoe"
     return df[COLUMNS]
 

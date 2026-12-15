@@ -33,3 +33,17 @@ def test_error_document_raises():
     </Acknowledgement_MarketDocument>"""
     with pytest.raises(EntsoeError, match="No matching data"):
         parse_a44(xml)
+
+
+def test_hourly_prices_are_spread_over_their_four_quarters():
+    from elec.ingest.prices import to_quarter_grid
+
+    df = to_quarter_grid(parse_a44(FIXTURE))
+    assert df["ts_utc"].is_unique
+    assert (df["ts_utc"].diff().dropna() == pd.Timedelta(minutes=15)).all()  # no gaps
+    hour = df[(df["ts_utc"] >= pd.Timestamp("2026-12-07T00:00Z"))
+              & (df["ts_utc"] < pd.Timestamp("2026-12-07T01:00Z"))]
+    assert list(hour["price_eur_mwh"]) == [55.0] * 4
+    # the hour that also has native 15-min prices keeps them
+    first = df[df["ts_utc"] < pd.Timestamp("2026-12-07T00:00Z")]
+    assert list(first["price_eur_mwh"]) == [40.5, 38.0, 38.0, -1.25]

@@ -4,9 +4,9 @@ Week 1 slipped (Dec 1–7 untouched), so everything shifts one week and the MCP 
 
 | Week | Focus | Done when | Status |
 |---|---|---|---|
-| 1 (Dec 7–13) | Price ingest for real: ENTSO-E parser, porssisahko fallback, CLI, local Postgres | `python -m elec.ingest.prices` fills `spot_price` on my Mac; 1-year ENTSO-E backfill done; CI green on GitHub | ✅ runs locally (keyless via sahkotin); ENTSO-E key still pending |
+| 1 (Dec 7–13) | Price ingest for real: ENTSO-E parser, porssisahko fallback, CLI, local Postgres | `python -m elec.ingest.prices` fills `spot_price` on my Mac; 1-year ENTSO-E backfill done; CI green on GitHub | ✅ ENTSO-E backfill done (2025-01-01 →, 68k slots); ⏳ CI green once pushed |
 | 2 (Dec 14–20) | Fingrid + FMI ingest, hosted Postgres, daily cron live | All 3 sources in DB, cron writing every day | 🟡 prices + FMI in DB, Fingrid needs key, cron needs hosted DB |
-| 3 (Dec 21–Jan 3) | Forecast: seasonal-naive → LightGBM (hour, weekday, temp, wind, load) | MAE vs baseline in README | ✅ pulled forward: 44.1 vs 57.9 €/MWh (70 d to 15 Dec) |
+| 3 (Dec 21–Jan 3) | Forecast: seasonal-naive → LightGBM (hour, weekday, temp, wind, load) | MAE vs baseline in README | ✅ pulled forward: 43.0 vs 58.3 €/MWh (70 d to 16 Dec, ENTSO-E data) |
 | 4 (Jan 4–10) | Dashboard + savings calc, deploy (Streamlit Community Cloud) | Public link works on phone | 🟡 dashboard done + phone-checked locally; not deployed |
 | 5 (Jan 11–17) | MCP server, README polish, screenshots, CV bullet with real numbers | Agent answers "cheapest 3h tomorrow"; repo public | 🟡 MCP server works over stdio; polish + publish left |
 

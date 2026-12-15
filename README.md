@@ -17,22 +17,22 @@ Finnish households on spot-price contracts pay a different price every 15 minute
 
 ## Results
 
-Walk-forward backtest, **70 days** (7 Oct – 15 Dec 2026), forecasts issued at 09:00 UTC the day
+Walk-forward backtest on ENTSO-E prices, **70 days** (8 Oct – 16 Dec 2026), forecasts issued at 09:00 UTC the day
 before — i.e. *before* the day-ahead auction result is known. Retrained weekly, no shuffling.
 
 | Model | MAE (€/MWh) | RMSE | 3 h window regret¹ |
 |---|---:|---:|---:|
-| **hgb_v1** (HistGradientBoosting) | **44.1** | **71.6** | **9.6** |
-| Baseline: same slot yesterday | 57.9 | 92.4 | 15.1 |
-| Baseline: same slot last week (seasonal-naive) | 70.1 | 103.3 | 14.5 |
+| **hgb_v1** (HistGradientBoosting) | **43.0** | **70.0** | **10.2** |
+| Baseline: same slot yesterday | 58.3 | 92.5 | 15.5 |
+| Baseline: same slot last week (seasonal-naive) | 69.8 | 102.9 | 14.9 |
 
-→ **24 % lower MAE than the best naive baseline**, 37 % lower than seasonal-naive.
+→ **26 % lower MAE than the best naive baseline**, 38 % lower than seasonal-naive.
 
 ¹ *Window regret*: if you pick the cheapest 3 h window from the forecast, how much more you pay
 (€/MWh) than if you'd known the real prices. That's the number a household actually feels.
 
 Honest caveats:
-- The P10–P90 band covers only **54 %** of actual prices (should be ~80 %) — intervals are too narrow, treat them as indicative.
+- The P10–P90 band covers only **57 %** of actual prices (should be ~80 %) — intervals are too narrow, treat them as indicative.
 - Autumn 2026 prices were very volatile (0 → 400 €/MWh spikes); the model sees only *past* weather, not weather forecasts, so it can't anticipate a windless cold day.
 - No Fingrid key yet → no consumption / wind-production features.
 
@@ -42,7 +42,7 @@ electricity tax are per kWh, so they don't change when you only *move* consumpti
 
 ## Architecture
 ```
-sahkotin.fi / ENTSO-E / porssisahko ─┐
+ENTSO-E / sahkotin.fi / porssisahko ─┐
 Fingrid (load, wind; needs key)      ├─► elec.pipeline (daily, GitHub Actions cron) ─► PostgreSQL
 FMI (temperature, wind)              ─┘                                               │
                                      ┌────────────────────────────────────────────────┤
@@ -61,10 +61,12 @@ Price sources, by priority — a lower one never overwrites a higher one:
 - **Forecast:** seasonal-naive baseline → scikit-learn HistGradientBoosting (MAE + quantile loss)
 - **Dashboard:** Streamlit + Plotly
 - **MCP:** official `mcp` Python SDK (2.x)
-- **Quality:** pytest (28 tests, incl. a feature-leakage test), ruff, GitHub Actions CI, Docker
+- **Quality:** pytest (29 tests, incl. a feature-leakage test), ruff, GitHub Actions CI, Docker
+- **Dev tools:** Docker Compose, GitHub Actions, Claude Code (AI coding assistant) — design decisions and their reasons are logged in [docs/notes.md](docs/notes.md)
 
 ## How to run
-No API keys needed — without them prices come from sahkotin.fi and the grid step is skipped.
+No API keys needed — without an ENTSO-E token prices come from sahkotin.fi (same values), and without a
+Fingrid key the grid step is skipped.
 ```bash
 cp .env.example .env                       # optional: ENTSOE_API_KEY, FINGRID_API_KEY
 docker compose up -d db                    # Postgres 16, schema loaded on first start
@@ -105,4 +107,4 @@ docs/                 SPEC, plan, notes, decisions
 
 ## CV bullet
 _Draft — update when live:_
-- Built an end-to-end Finnish electricity price pipeline (spot prices + FMI weather → PostgreSQL, daily scheduled ingest) and a next-day 15-min price forecast that beats the best naive baseline by 24 % MAE in a 70-day walk-forward backtest; exposed the data to AI agents via an MCP server; tested (incl. leakage tests) and deployed with pytest, Docker and GitHub Actions.
+- Built an end-to-end Finnish electricity price pipeline (ENTSO-E spot prices + FMI weather → PostgreSQL, daily scheduled ingest) and a next-day 15-min price forecast that beats the best naive baseline by 26 % MAE in a 70-day walk-forward backtest; exposed the data to AI agents via an MCP server; tested (incl. leakage tests) and deployed with pytest, Docker and GitHub Actions.
