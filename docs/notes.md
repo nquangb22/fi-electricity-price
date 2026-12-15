@@ -6,6 +6,7 @@
 - 2026-12-13: everything wired end-to-end on real data: sahkotin backfill (68k slots since 2025-01-01), FMI weather, Fingrid client (untested, no key), HistGB forecast + walk-forward backtest (MAE 42.9 vs 55.9 yesterday-naive vs 69.9 seasonal-naive, 70 days), dashboard (all FR-27…31), MCP server (4 tools, tested over stdio), daily `elec.pipeline`, 28 tests green
 - 2026-12-15: ENTSO-E token in; backfill 2025-01-01 → 2026-12-16 (68,636 slots, all `entsoe` now). Hourly (pre-Oct-2025) prices spread over their 4 quarters on ingest; sahkotin's quarters matched ENTSO-E exactly (19,650/19,650). Backtest on ENTSO-E data (8 Oct – 16 Dec): MAE 43.0 vs 58.3 yesterday-naive vs 69.8 seasonal-naive. Daily pipeline green with `auto` → entsoe. 29 tests
 - 2026-12-15: Fingrid key in; datasets 124/75 confirmed (both 15 min); backfill 2025-01-01 → now (~68.5k rows each). Fixed pagination (API only sends `nextPage` on page 1 → stopped at 40k rows). Grid actuals as features: MAE 45.3 vs 42.8 without → disabled (`USE_GRID_ACTUALS`). Pipeline creates missing tables (`ensure_schema`) for the hosted DB. 30 tests
+- 2026-12-15: Neon (project polished-night-77944447, eu-central-1, Postgres 18) linked with `neon init`; local data copied over (pg_dump → psql, row counts match); daily pipeline runs green against Neon via the pooled URL
 
 ## Decisions
 | Date | Decision | Why |
@@ -25,7 +26,7 @@
 
 ## Open questions
 - ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
-- Hosted Postgres: Neon vs Supabase free tier?
+- ~~Hosted Postgres: Neon vs Supabase free tier?~~ Neon (plain Postgres, no pausing of idle projects)
 - P10–P90 band only covers 57 % in backtest → calibrate (conformal on recent residuals)?
 - Weather *forecasts* as features (FMI forecast / Open-Meteo historical-forecast archive) — biggest expected model gain
 
@@ -35,6 +36,7 @@
 - [x] Fingrid API key → 124/75 verified, backfilled (2026-12-15)
 - [x] `docker compose up -d db` + first `--dry-run`, then real ingest
 - [x] Push repo to GitHub (private), CI green (2026-12-15)
-- [ ] Hosted Postgres + GitHub secret `DATABASE_URL`, enable the cron
+- [x] Hosted Postgres (Neon), filled (2026-12-15)
+- [ ] GitHub secrets `DATABASE_URL`, `ENTSOE_API_KEY`, `FINGRID_API_KEY` → first cron run, then 3 green days in a row (M2)
 - [ ] Deploy dashboard to Streamlit Community Cloud → live link in README
 - [ ] Fingrid forecasts (165 consumption, 245 wind) as features — check what was known at T-1 09:00 (leakage!)

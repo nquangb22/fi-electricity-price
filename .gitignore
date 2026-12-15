@@ -41,3 +41,4 @@ data/processed/*
 *.egg-info/
 .coverage
 .ruff_cache/
+.neon
