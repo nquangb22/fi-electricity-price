@@ -11,6 +11,7 @@ from sqlalchemy import text
 from elec.db.conn import get_engine
 
 TZ = "Europe/Helsinki"
+FORECAST_MODEL = "hgb_v2"      # the version written by forecast/model.py and shown to users
 
 
 def helsinki_day_bounds(day) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -53,6 +54,18 @@ def load_grid(start, end, engine=None) -> pd.DataFrame:
         return pd.DataFrame()
     df["ts_utc"] = pd.to_datetime(df["ts_utc"], utc=True)
     return df.pivot_table(index="ts_utc", columns="metric", values="value").sort_index()
+
+
+def load_weather_forecast(start, end, engine=None) -> pd.DataFrame:
+    """Wide frame: hourly UTC valid time, columns MultiIndex (lead_days, metric, point)."""
+    q = text("SELECT ts_utc, lead_days, metric, point, value FROM weather_forecast "
+             "WHERE ts_utc >= :s AND ts_utc < :e")
+    df = pd.read_sql(q, engine or get_engine(), params={"s": start, "e": end})
+    if df.empty:
+        return pd.DataFrame()
+    df["ts_utc"] = pd.to_datetime(df["ts_utc"], utc=True)
+    return df.pivot(index="ts_utc", columns=["lead_days", "metric", "point"],
+                    values="value").sort_index()
 
 
 def load_forecasts(start, end, model: str | None = None, latest_only: bool = True,

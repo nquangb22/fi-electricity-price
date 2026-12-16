@@ -11,6 +11,7 @@
 - 2026-12-15: dashboard redesigned as a trading terminal: ticker header, hourly OHLC candles (hollow up / filled down, DST-safe via `analysis/market.py`), timeframe + interval toolbar, forecast as dashed projection, last-price tag, Fingrid wind/load panel, next-hours ladder, session stats, tabs (forecast, accuracy, heatmap, savings); light/dark follow the system with a validated palette. 35 tests
 - 2026-12-16: first scheduled run was green but started at 06:01 UTC instead of 12:30, so it missed the next day's prices → added a backup run at 15:17 UTC
 - 2026-12-16: dashboard redesigned for households, replacing the trading terminal: navy band with a plain-language headline ("Electricity is cheap until 07:00"), key figures and hourly bars (mint cheap / slate average / coral expensive, vs today's average); below it a schedule for car, sauna, laundry and dishwasher, savings per month, and tabs for typical day, forecast, accuracy and price table. Hanken Grotesk, light/dark themes in `.streamlit/config.toml`. Candles, session stats, heatmap and the wind/load panel removed. New `tests/test_dashboard.py` runs the whole page on fake data. 48 tests
+- 2026-12-16: weather *forecasts* as features (`hgb_v2`): ECMWF wind at 100 m + temperature from Open-Meteo's Previous Runs archive, 7 points, 310k rows (39 MB) since 2025-01-01. 70-day backtest: MAE 42.8 → 30.8, 3 h window regret 10.2 → 3.4. Issued 35.5 h ahead, like the daily 12:30 UTC run: 43.3 → 31.5. Archive checked first: error vs FMI measurements grows with lead time, so it holds real old forecasts. 57 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -29,12 +30,17 @@
 | 2026-12-13 | MCP SDK 2.x (`MCPServer`), tools raise SDK `ToolError` | 2.x renamed FastMCP; other exceptions are hidden from the agent as a generic error |
 | 2026-12-16 | Dashboard answers "is it cheap now, and when should I use it?" instead of showing market data | Candles and session stats were hard to read and didn't serve the household problem in the README |
 | 2026-12-16 | Chores only get sensible hours (sauna 16–23, laundry 7–22) | The cheapest slot is often ~03:00, useless advice for a sauna |
+| 2026-12-16 | ECMWF via Open-Meteo, only 2–3 day old forecasts (`weather_lead`) | Must already exist at issue time. The shortest allowed lead is picked from the issue time; ICON-EU was equally good on validation (20.6 vs 20.5) |
+| 2026-12-16 | Choose features on Jan–Oct 2026, run the 70-day test once | Picking features on the test period would flatter the result |
+| 2026-12-16 | Train with the same issue offset as the live forecast | The daily run issues ~35 h ahead, not 15 h: it must not train on fresher weather than it will have |
+| 2026-12-16 | New model version instead of overwriting `hgb_v1`; name lives in `queries.FORECAST_MODEL` | Old forecasts stay comparable; dashboard, MCP and model can't disagree |
 
 ## Open questions
 - ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
 - ~~Hosted Postgres: Neon vs Supabase free tier?~~ Neon (plain Postgres, no pausing of idle projects)
-- P10–P90 band only covers 57 % in backtest → calibrate (conformal on recent residuals)?
-- Weather *forecasts* as features (FMI forecast / Open-Meteo historical-forecast archive) — biggest expected model gain
+- P10–P90 band only covers 56 % in backtest → calibrate (conformal on recent residuals)?
+- ~~Weather *forecasts* as features~~ done: −28 % MAE (2026-12-16)
+- Open-Meteo free tier is non-commercial only: fine for this project, not if it ever makes money
 
 ## Next steps
 - [x] ENTSO-E API token → 1-year+ backfill done (2026-12-15)

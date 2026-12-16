@@ -42,6 +42,44 @@ def test_features_do_not_leak_target_day_or_post_issue_weather():
     assert before.filter(like="w_").notna().all().all()
 
 
+def _weather_fc(prices):
+    """Every value encodes its own lead and valid time, so a mix-up shows."""
+    idx = pd.date_range(prices.index[0].floor("1h"), prices.index[-1], freq="1h")
+    hours = np.arange(len(idx), dtype=float)
+    return pd.DataFrame({(lead, metric, "vaasa"): 100 * lead + hours % 10
+                         for lead in (2, 3) for metric in ("wind_ms", "temp_c")}, index=idx)
+
+
+@pytest.mark.parametrize("hours_before", [15, 18, 35.5])
+def test_weather_forecast_lead_existed_at_issue_time(hours_before):
+    offset = pd.Timedelta(hours=hours_before)
+    lead = model.weather_lead(offset)
+    for day in ("2026-12-15", "2026-07-15", "2026-10-25", "2026-03-29"):
+        made = model.target_index(day)[-1] - pd.Timedelta(days=lead)      # newest one used
+        assert made + model.WEATHER_DELAY <= model.issue_time(day, offset)
+
+
+def test_weather_lead_refuses_forecasts_from_the_future():
+    assert model.weather_lead(pd.Timedelta(hours=15)) == 2
+    assert model.weather_lead(pd.Timedelta(hours=35.5)) == 3       # 2-day-old ones don't exist yet
+    with pytest.raises(ValueError, match="old enough"):
+        model.weather_lead(pd.Timedelta(hours=80))
+
+
+def test_weather_features_ignore_other_leads_and_later_days():
+    prices = _prices()
+    fc, idx = _weather_fc(prices), model.target_index("2026-11-01")
+    before = model.build_features(prices, idx, weather_fc=fc)
+    tampered = fc.copy()
+    tampered[3] = -999.0                                    # a lead this issue time doesn't use
+    tampered.loc[tampered.index >= idx[-1] + pd.Timedelta(hours=1)] = -999.0
+    after = model.build_features(prices, idx, weather_fc=tampered)
+    cols = [c for c in before if c.startswith("fc_")]
+    assert len(cols) == 9 and before[cols].notna().all().all()
+    pd.testing.assert_frame_equal(before[cols], after[cols])
+    assert before["fc_temp"].iloc[0] == fc[(2, "temp_c", "vaasa")][idx[0]]
+
+
 def test_lag_features_point_at_right_slots():
     prices = _prices()
     idx = model.target_index("2026-10-20")                 # no DST change in the week before
@@ -66,7 +104,7 @@ def test_backtest_is_walk_forward_and_beats_noise():
     assert bt["day"].nunique() == 4
     assert (bt["issued_at"] < bt.index).all()                # issued before the slot
     m = model.metrics(bt)
-    assert {"hgb_v1", "seasonal_naive", "naive_1d"} <= set(m.index)
-    assert m.loc["hgb_v1", "MAE"] < 15                       # noise sd is 5
+    assert {model.MODEL, "seasonal_naive", "naive_1d"} <= set(m.index)
+    assert m.loc[model.MODEL, "MAE"] < 15                       # noise sd is 5
     rows = model.to_rows(bt, None)
-    assert set(rows["model"]) >= {"hgb_v1", "hgb_v1_p10", "hgb_v1_p90", "seasonal_naive"}
+    assert set(rows["model"]) >= {model.MODEL, f"{model.MODEL}_p10", f"{model.MODEL}_p90", "seasonal_naive"}

@@ -2,10 +2,12 @@
 
 Availability rules (FR-18, FR-21) — what is known when the forecast for Helsinki day T is issued:
 - Issue time (backtest): (T-1) 09:00 UTC, i.e. before the day-ahead results for T come out
-  (~12:45 CET). Live runs use the real issue time, which is never earlier than that.
+  (~12:45 CET). The daily 12:30 UTC run is usually a day earlier than that, right after the prices
+  for T-1 came out: `backtest --issue-hours-before 35.5` measures that case. Live runs train with
+  the same issue offset as they predict with.
 - Prices: complete up to and including day T-1 (published on T-2 afternoon). Nothing from T.
-- Weather / grid: observations strictly before the issue time. No weather *forecasts* yet, so the
-  model only sees the recent past — a known weakness, see docs/notes.md.
+- Weather / grid observations: strictly before the issue time.
+- Weather forecasts: only a lead time whose forecasts all existed at issue time (`weather_lead`).
 
 Usage
     python -m elec.forecast.model backtest --days 70    # walk-forward, writes to price_forecast
@@ -22,11 +24,15 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from elec.analysis.cheapest import cheapest_window
+from elec.db.queries import FORECAST_MODEL
 from elec.forecast.baseline import seasonal_naive
 
 TZ = "Europe/Helsinki"
-MODEL = "hgb_v1"
-ISSUE_HOUR_UTC = 9
+MODEL = FORECAST_MODEL
+ISSUE_OFFSET = pd.Timedelta(hours=15)       # before 00:00 UTC of the target day = T-1 09:00 UTC
+# An ECMWF run is online roughly 7–8 h after its start time
+WEATHER_DELAY = pd.Timedelta(hours=8)
+WEATHER_LEADS = (2, 3)                      # days, as stored by ingest/weather_forecast.py
 QUANTILES = {"p10": 0.1, "p90": 0.9}
 # Fingrid *actuals* (load, wind) as of the issue time made the 70-day backtest worse
 # (MAE 45.3 vs 43.0 without them, 2026-12-15): they say little about tomorrow. Kept in the DB;
@@ -53,9 +59,18 @@ def target_index(day) -> pd.DatetimeIndex:
     return pd.date_range(start, end, freq="15min", inclusive="left")
 
 
-def issue_time(day) -> pd.Timestamp:
-    return (pd.Timestamp(day).normalize() - pd.Timedelta(days=1)).tz_localize("UTC") \
-        + pd.Timedelta(hours=ISSUE_HOUR_UTC)
+def issue_time(day, offset: pd.Timedelta = ISSUE_OFFSET) -> pd.Timestamp:
+    return pd.Timestamp(day).normalize().tz_localize("UTC") - offset
+
+
+def weather_lead(offset: pd.Timedelta) -> int:
+    """Shortest stored lead (days) at which the forecasts for the *whole* target day already
+    existed at issue time. The day ends at 22:00 UTC at the latest (Helsinki winter time)."""
+    day_end = pd.Timedelta(hours=22)
+    for lead in WEATHER_LEADS:
+        if day_end - pd.Timedelta(days=lead) <= -offset - WEATHER_DELAY:
+            return lead
+    raise ValueError(f"no stored weather forecast is old enough for issue offset {offset}")
 
 
 def _asof_window_means(obs: pd.DataFrame, at: pd.DatetimeIndex, prefix: str) -> pd.DataFrame:
@@ -80,14 +95,41 @@ def _asof_window_means(obs: pd.DataFrame, at: pd.DatetimeIndex, prefix: str) -> 
     return out
 
 
+def forecast_features(targets: pd.DatetimeIndex, weather_fc: pd.DataFrame,
+                      lead: int) -> pd.DataFrame:
+    """Forecast wind power, wind speed and temperature for each slot, their average over the
+    target day, and the change of that average from the day before — yesterday's price is the
+    strongest feature, so what matters is how the weather differs from yesterday."""
+    fc = weather_fc[lead]
+    wind = fc["wind_ms"]
+    hourly = pd.DataFrame({
+        # rough turbine power curve: grows with the cube of wind speed, full power from 12 m/s
+        "power": ((wind / 12) ** 3).clip(upper=1).mean(axis=1),
+        "wind": wind.mean(axis=1),
+        "temp": fc["temp_c"].mean(axis=1)})
+    slots = hourly.resample("15min").interpolate(limit=3)
+    day, _ = _local_day_slot(slots.index)
+    daily = slots.groupby(day).mean()
+    t_day, _ = _local_day_slot(targets)
+    at_slot = slots.reindex(targets)
+    out = pd.DataFrame(index=targets)
+    for c in hourly.columns:
+        today = daily[c].reindex(t_day).to_numpy()
+        out[f"fc_{c}"] = at_slot[c].to_numpy()
+        out[f"fc_{c}_day"] = today
+        out[f"fc_{c}_change"] = today - daily[c].reindex(t_day - pd.Timedelta(days=1)).to_numpy()
+    return out
+
+
 def build_features(prices: pd.Series, targets: pd.DatetimeIndex,
                    weather: pd.DataFrame | None = None,
                    grid: pd.DataFrame | None = None,
-                   issued_at: pd.Series | None = None) -> pd.DataFrame:
+                   weather_fc: pd.DataFrame | None = None,
+                   offset: pd.Timedelta = ISSUE_OFFSET) -> pd.DataFrame:
     """Feature matrix for `targets` (UTC slot starts) using only data available at issue time.
 
     `prices` may contain the targets' own prices — they are never read for the target day.
-    `issued_at`: per-target-day issue time; default = backtest rule (T-1 09:00 UTC).
+    `offset`: issue time as time before 00:00 UTC of the target day; default T-1 09:00 UTC.
     """
     p_day, p_slot = _local_day_slot(prices.index)
     long = pd.Series(prices.to_numpy(), index=pd.MultiIndex.from_arrays([p_day, p_slot]))
@@ -117,16 +159,14 @@ def build_features(prices: pd.Series, targets: pd.DatetimeIndex,
     f["d7_mean"] = week_mean.reindex(prev).to_numpy()
     f["lag1d_rel"] = f["lag1d"] - f["d1_mean"]          # shape of yesterday's curve
 
-    if issued_at is None:
-        issue = pd.DatetimeIndex(t_day).tz_localize("UTC") - pd.Timedelta(days=1) \
-            + pd.Timedelta(hours=ISSUE_HOUR_UTC)
-    else:
-        issue = pd.DatetimeIndex(pd.Series(t_day).map(issued_at)).tz_convert("UTC")
+    issue = pd.DatetimeIndex(t_day).tz_localize("UTC") - offset
     for obs, prefix in ((weather, "w_"), (grid, "g_")):
         if obs is not None and not obs.empty:
             uniq = pd.DatetimeIndex(issue.unique())
             means = _asof_window_means(obs, uniq, prefix)
             f = f.join(means.reindex(issue).set_index(targets))
+    if weather_fc is not None and not weather_fc.empty:
+        f = f.join(forecast_features(targets, weather_fc, weather_lead(offset)))
     return f
 
 
@@ -153,11 +193,12 @@ def predict(models: dict, X: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _training_set(prices, weather, grid, before_day) -> tuple[pd.DataFrame, pd.Series]:
+def _training_set(prices, weather, grid, weather_fc, before_day,
+                  offset: pd.Timedelta = ISSUE_OFFSET) -> tuple[pd.DataFrame, pd.Series]:
     """All slots of days < before_day that have a known price."""
     cutoff = pd.Timestamp(before_day).normalize().tz_localize(TZ).tz_convert("UTC")
     y = prices[prices.index < cutoff]
-    X = build_features(prices[prices.index < cutoff], y.index, weather, grid)
+    X = build_features(y, y.index, weather, grid, weather_fc, offset)
     keep = X["lag7d"].notna()                          # need at least a week of history
     return X[keep], y[keep]
 
@@ -170,8 +211,8 @@ def complete_days(prices: pd.Series, min_slots: int = 92) -> list[pd.Timestamp]:
 
 # ---------- backtest ----------
 
-def backtest(prices: pd.Series, weather=None, grid=None, test_days: int = 70,
-             retrain_every: int = 7) -> pd.DataFrame:
+def backtest(prices: pd.Series, weather=None, grid=None, weather_fc=None, test_days: int = 70,
+             retrain_every: int = 7, offset: pd.Timedelta = ISSUE_OFFSET) -> pd.DataFrame:
     """Walk-forward: retrain every `retrain_every` days on everything before the block,
     forecast each day of the block. No shuffling, no peeking (FR-19)."""
     days = complete_days(prices)
@@ -179,18 +220,18 @@ def backtest(prices: pd.Series, weather=None, grid=None, test_days: int = 70,
     rows = []
     for i in range(0, len(test), retrain_every):
         block = test[i:i + retrain_every]
-        X_train, y_train = _training_set(prices, weather, grid, block[0])
+        X_train, y_train = _training_set(prices, weather, grid, weather_fc, block[0], offset)
         models = fit(X_train, y_train)
         for day in block:
             idx = target_index(day)
             visible = prices[prices.index < idx[0]]          # target day's prices hidden
-            X = build_features(visible, idx, weather, grid)
+            X = build_features(visible, idx, weather, grid, weather_fc, offset)
             pred = predict(models, X)
             pred["seasonal_naive"] = seasonal_naive(visible, idx).to_numpy()
             pred["naive_1d"] = seasonal_naive(visible, idx, lag="1D").to_numpy()
             pred["actual"] = prices.reindex(idx).to_numpy()
             pred["day"] = day
-            pred["issued_at"] = issue_time(day)
+            pred["issued_at"] = issue_time(day, offset)
             rows.append(pred)
         print(f"  block {block[0]:%Y-%m-%d} … {block[-1]:%Y-%m-%d} "
               f"(trained on {len(y_train):,} slots)")
@@ -255,17 +296,18 @@ def save(rows: pd.DataFrame, batch: int = 5000) -> int:
 
 
 def _load_all():
-    from elec.db.queries import load_grid, load_prices, load_weather
+    from elec.db.queries import load_grid, load_prices, load_weather, load_weather_forecast
 
     start, end = pd.Timestamp("2015-01-01", tz="UTC"), pd.Timestamp.now(tz="UTC") \
-        + pd.Timedelta(days=3)
+        + pd.Timedelta(days=5)
     grid = load_grid(start, end) if USE_GRID_ACTUALS else pd.DataFrame()
-    return load_prices(start, end), load_weather(start, end), grid
+    return (load_prices(start, end), load_weather(start, end), grid,
+            load_weather_forecast(start, end))
 
 
 def predict_next(day=None, dry_run: bool = False) -> pd.DataFrame:
     """Forecast the first Helsinki day that has no published prices yet (or `day`)."""
-    prices, weather, grid = _load_all()
+    prices, weather, grid, weather_fc = _load_all()
     days = complete_days(prices)
     target = pd.Timestamp(day).normalize() if day else days[-1] + pd.Timedelta(days=1)
     if target - pd.Timedelta(days=1) not in days:
@@ -274,10 +316,13 @@ def predict_next(day=None, dry_run: bool = False) -> pd.DataFrame:
     now = pd.Timestamp.now(tz="UTC").floor("min")
     idx = target_index(target)
     visible = prices[prices.index < idx[0]]
-    X_train, y_train = _training_set(prices, weather, grid, target)
-    issued = pd.Series({target: now})
-    X = build_features(visible, idx, weather[weather.index < now] if not weather.empty else None,
-                       grid[grid.index < now] if not grid.empty else None, issued_at=issued)
+    offset = target.tz_localize("UTC") - now
+    X_train, y_train = _training_set(prices, weather, grid, weather_fc, target, offset)
+    X = build_features(visible, idx, weather, grid, weather_fc, offset)
+    missing = float(X.filter(like="fc_").isna().mean().mean()) if "fc_power" in X else 1.0
+    if missing:       # the model copes with gaps, but say so: accuracy drops without the weather
+        print(f"WARNING: {missing:.0%} of the weather forecast for {target:%Y-%m-%d} is missing",
+              file=sys.stderr)
     pred = predict(fit(X_train, y_train), X)
     pred["seasonal_naive"] = seasonal_naive(visible, idx).to_numpy()
     pred["naive_1d"] = seasonal_naive(visible, idx, lag="1D").to_numpy()
@@ -295,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("backtest")
     b.add_argument("--days", type=int, default=70)
     b.add_argument("--no-save", action="store_true")
+    b.add_argument("--issue-hours-before", type=float, default=ISSUE_OFFSET / pd.Timedelta(hours=1),
+                   help="issue time, in hours before 00:00 UTC of the target day (default 15 = "
+                        "09:00 UTC the day before; 35.5 = the daily run right after publication)")
     f = sub.add_parser("predict")
     f.add_argument("--day")
     f.add_argument("--dry-run", action="store_true")
@@ -304,10 +352,12 @@ def main(argv: list[str] | None = None) -> int:
         predict_next(a.day, a.dry_run)
         return 0
 
-    prices, weather, grid = _load_all()
-    print(f"backtest: {a.days} days, weather cols={list(weather.columns)}, "
-          f"grid cols={list(grid.columns)}")
-    bt = backtest(prices, weather, grid, test_days=a.days)
+    prices, weather, grid, weather_fc = _load_all()
+    offset = pd.Timedelta(hours=a.issue_hours_before)
+    print(f"backtest: {a.days} days, issued {a.issue_hours_before:g} h before the target day, "
+          f"weather forecasts {weather_lead(offset)} days old" if not weather_fc.empty else
+          f"backtest: {a.days} days, no weather forecasts")
+    bt = backtest(prices, weather, grid, weather_fc, test_days=a.days, offset=offset)
     table = metrics(bt)
     print()
     print(table.to_markdown(floatfmt=".2f") if _has_tabulate() else table.round(2))

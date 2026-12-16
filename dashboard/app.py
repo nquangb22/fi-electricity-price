@@ -18,7 +18,7 @@ from elec.db import queries
 from elec.db.conn import get_engine
 
 TZ = "Europe/Helsinki"
-MODEL = "hgb_v1"
+MODEL = queries.FORECAST_MODEL
 
 # name, kWh per run, hours, allowed local hours (nobody heats the sauna at 3 am)
 CHORES = [
@@ -223,7 +223,6 @@ slot = now.tz_convert("UTC").floor("15min")
 upcoming = prices[prices.index >= slot]
 cur = float(upcoming.iloc[0]) if not upcoming.empty else float(p_today.iloc[-1])
 avg_today = float(p_today.mean())
-level = price_level(cur, avg_today)
 
 hour0 = now.floor("1h")
 actual = hourly_mean(prices[prices.index >= hour0.tz_convert("UTC")])
@@ -236,6 +235,8 @@ if len(guess):
     bars = pd.concat([bars, guess.to_frame("v").assign(forecast=True)])
 bars["level"] = [price_level(v, avg_today) for v in bars["v"]]
 
+# The headline uses whole hours, like the bars: one odd 15-min slot must not contradict the chart.
+level = bars["level"].iloc[0] if len(actual) else price_level(cur, avg_today)
 # "cheap until 08:00": the first later hour with another level, among published prices only
 change = next((t for t in actual.index[1:] if bars.loc[t, "level"] != level), None)
 headline = f"Electricity is {WORD[level]} " + (
@@ -495,7 +496,7 @@ with tab_fc:
                     f"**{span(wf)}**.")
         st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
         st.caption(f"Made {issued.tz_convert(TZ):%a %d %b, %H:%M}. Take the range loosely: in "
-                   "testing, only 57% of real prices landed inside it.")
+                   "testing, only 56% of real prices landed inside it.")
 
 with tab_acc:
     s14, e14 = bounds(today - pd.Timedelta(days=14))[0], bounds(today)[1]
@@ -539,4 +540,5 @@ with tab_tbl:
 
 st.caption("c/kWh includes 25.5% VAT, €/MWh is the wholesale price without VAT. Your retailer's "
            "margin, transfer fees and electricity tax are not included. Prices: ENTSO-E, with "
-           "sahkotin.fi and porssisahko.net as backup. Weather: FMI.")
+           "sahkotin.fi and porssisahko.net as backup. Weather: FMI, and forecasts by "
+           "[Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).")

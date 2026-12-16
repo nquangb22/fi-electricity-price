@@ -15,7 +15,7 @@ import traceback
 
 from elec.db.conn import ensure_schema
 from elec.forecast import model
-from elec.ingest import grid, prices, weather
+from elec.ingest import grid, prices, weather, weather_forecast
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     steps = [
         ("prices", lambda: prices.run(start=a.backfill)),
         ("weather", lambda: weather.run(start=a.backfill)),
+        ("weather_forecast", lambda: weather_forecast.run(start=a.backfill)),
         ("grid", lambda: grid.run(start=a.backfill)),
     ]
     if not a.skip_forecast:

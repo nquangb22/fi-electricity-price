@@ -53,7 +53,7 @@ water heater) to cheap slots, but:
 
 ### In scope (v1)
 - Finland bidding zone only (`10YFI-1--------U`).
-- Day-ahead spot prices, Fingrid consumption + wind, FMI temperature + wind.
+- Day-ahead spot prices, Fingrid consumption + wind, FMI temperature + wind, ECMWF weather forecasts (Open-Meteo).
 - Next-day price forecast (one model + baseline).
 - Streamlit dashboard, MCP server, daily scheduled ingest.
 

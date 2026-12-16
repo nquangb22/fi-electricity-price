@@ -25,7 +25,7 @@ from elec.analysis.cheapest import (
 from elec.db import queries
 
 TZ = "Europe/Helsinki"
-FORECAST_MODEL = "hgb_v1"
+FORECAST_MODEL = queries.FORECAST_MODEL
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
 mcp = MCPServer(

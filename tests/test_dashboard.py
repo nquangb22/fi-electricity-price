@@ -14,6 +14,7 @@ from elec.db import conn, queries
 
 APP = str(Path(__file__).parents[1] / "dashboard" / "app.py")
 TZ = "Europe/Helsinki"
+MODEL = queries.FORECAST_MODEL
 
 
 def _prices(end: pd.Timestamp) -> pd.Series:
@@ -25,7 +26,7 @@ def _forecasts(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
     idx = pd.date_range(start, end, freq="15min", inclusive="left")
     return pd.concat([pd.DataFrame({"target_ts_utc": idx, "model": m, "price_eur_mwh": v,
                                     "issued_at": start})
-                      for m, v in [("hgb_v1", 70.0), ("hgb_v1_p10", 50.0), ("hgb_v1_p90", 90.0),
+                      for m, v in [(MODEL, 70.0), (f"{MODEL}_p10", 50.0), (f"{MODEL}_p90", 90.0),
                                    ("naive_1d", 60.0), ("seasonal_naive", 65.0)]])
 
 
@@ -67,6 +68,15 @@ def test_after_tomorrows_prices_are_out(run):
     assert not app.exception
     assert "Faded bars: forecast" not in _text(app)
     assert "a month" in _text(app)
+
+
+def test_headline_agrees_with_the_hourly_bar(run):
+    """One cheap 15-min slot inside an average hour is not 'Electricity is cheap'."""
+    prices = _prices(_midnight(2))
+    prices[:] = 100.0
+    prices[prices.index == pd.Timestamp.now(tz="UTC").floor("15min")] = 80.0    # hour mean: 95
+    app = run(prices, _forecasts(_midnight(-14), _midnight(3)))
+    assert "Electricity is near average" in _text(app)
 
 
 def test_without_any_forecast(run):
