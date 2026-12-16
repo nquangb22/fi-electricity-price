@@ -9,6 +9,8 @@
 - 2026-12-15: Neon (project polished-night-77944447, eu-central-1, Postgres 18) linked with `neon init`; local data copied over (pg_dump → psql, row counts match); daily pipeline runs green against Neon via the pooled URL
 - 2026-12-15: GitHub secrets set, first `ingest.yml` run green on Neon. Dashboard deployed to Streamlit Community Cloud (root `requirements.txt` = `.[dashboard]`, secret `DATABASE_URL`, Python 3.12)
 - 2026-12-15: dashboard redesigned as a trading terminal: ticker header, hourly OHLC candles (hollow up / filled down, DST-safe via `analysis/market.py`), timeframe + interval toolbar, forecast as dashed projection, last-price tag, Fingrid wind/load panel, next-hours ladder, session stats, tabs (forecast, accuracy, heatmap, savings); light/dark follow the system with a validated palette. 35 tests
+- 2026-12-16: first scheduled run was green but started at 06:01 UTC instead of 12:30, so it missed the next day's prices → added a backup run at 15:17 UTC
+- 2026-12-16: dashboard redesigned for households, replacing the trading terminal: navy band with a plain-language headline ("Electricity is cheap until 07:00"), key figures and hourly bars (mint cheap / slate average / coral expensive, vs today's average); below it a schedule for car, sauna, laundry and dishwasher, savings per month, and tabs for typical day, forecast, accuracy and price table. Hanken Grotesk, light/dark themes in `.streamlit/config.toml`. Candles, session stats, heatmap and the wind/load panel removed. New `tests/test_dashboard.py` runs the whole page on fake data. 48 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -25,6 +27,8 @@
 | 2026-12-15 | Store hourly ENTSO-E prices (before 1 Oct 2025) as 4 × 15-min rows | Keeps one uniform 96-slot grid for lags, features and the dashboard; an hourly price applies to the whole hour anyway |
 | 2026-12-15 | Don't feed Fingrid *actuals* to the model | Backtest got worse (45.3 vs 42.8 MAE): load/wind up to 09:00 the day before say little about tomorrow; forecasts should |
 | 2026-12-13 | MCP SDK 2.x (`MCPServer`), tools raise SDK `ToolError` | 2.x renamed FastMCP; other exceptions are hidden from the agent as a generic error |
+| 2026-12-16 | Dashboard answers "is it cheap now, and when should I use it?" instead of showing market data | Candles and session stats were hard to read and didn't serve the household problem in the README |
+| 2026-12-16 | Chores only get sensible hours (sauna 16–23, laundry 7–22) | The cheapest slot is often ~03:00, useless advice for a sauna |
 
 ## Open questions
 - ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
@@ -34,11 +38,12 @@
 
 ## Next steps
 - [x] ENTSO-E API token → 1-year+ backfill done (2026-12-15)
-- [ ] `gh secret set ENTSOE_API_KEY` so the cron uses ENTSO-E too
+- [x] `gh secret set ENTSOE_API_KEY` so the cron uses ENTSO-E too (2026-12-15)
 - [x] Fingrid API key → 124/75 verified, backfilled (2026-12-15)
 - [x] `docker compose up -d db` + first `--dry-run`, then real ingest
-- [x] Push repo to GitHub (private), CI green (2026-12-15)
+- [x] Push repo to GitHub, CI green (2026-12-15); repo is public as of 2026-12-16
 - [x] Hosted Postgres (Neon), filled (2026-12-15)
-- [ ] GitHub secrets `DATABASE_URL`, `ENTSOE_API_KEY`, `FINGRID_API_KEY` → first cron run, then 3 green days in a row (M2)
+- [x] GitHub secrets `DATABASE_URL`, `ENTSOE_API_KEY`, `FINGRID_API_KEY` → first cron run (2026-12-16)
+- [ ] 3 green cron days in a row (M2)
 - [x] Dashboard deployed to Streamlit Community Cloud → https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app (2026-12-15; private like the repo for now)
 - [ ] Fingrid forecasts (165 consumption, 245 wind) as features — check what was known at T-1 09:00 (leakage!)

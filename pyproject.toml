@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ml = ["scikit-learn>=1.5"]   # HistGradientBoosting; no libomp needed (LightGBM on macOS needs it)
-dashboard = ["streamlit>=1.46", "plotly>=5.22"]   # 1.46+: st.context.theme, [theme.light/dark]
+dashboard = ["streamlit>=1.68,<2", "plotly>=5.22"]   # the CSS in dashboard/app.py was checked on 1.68
 mcp = ["mcp>=2.0"]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.6", "tabulate>=0.9"]
 

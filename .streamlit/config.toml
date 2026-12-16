@@ -1,10 +1,22 @@
-# Light/dark follow the viewer's system setting; only the accent colour is customised
-# (Streamlit's default red would read as "price down" next to the candles).
+# Light/dark follow the viewer's system setting. The navy price band at the top looks the same
+# in both; everything below it uses these colours.
+[theme]
+font = "Hanken Grotesk:https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400..800&display=swap, sans-serif"
+baseRadius = "8px"
+
 [theme.light]
-primaryColor = "#2a78d6"
+primaryColor = "#0b7f6b"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f1f4f8"
+textColor = "#13213c"
+borderColor = "#dbe2eb"
 
 [theme.dark]
-primaryColor = "#3987e5"
+primaryColor = "#23b390"
+backgroundColor = "#0b1323"
+secondaryBackgroundColor = "#16233d"
+textColor = "#e9eef6"
+borderColor = "#26344f"
 
 [client]
 toolbarMode = "minimal"

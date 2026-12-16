@@ -62,7 +62,7 @@ Price sources, by priority — a lower one never overwrites a higher one:
 - **Forecast:** seasonal-naive baseline → scikit-learn HistGradientBoosting (MAE + quantile loss)
 - **Dashboard:** Streamlit + Plotly
 - **MCP:** official `mcp` Python SDK (2.x)
-- **Quality:** pytest (29 tests, incl. a feature-leakage test), ruff, GitHub Actions CI, Docker
+- **Quality:** pytest (48 tests, incl. a feature-leakage test and a full dashboard run), ruff, GitHub Actions CI, Docker
 - **Dev tools:** Docker Compose, GitHub Actions, Claude Code (AI coding assistant) — design decisions and their reasons are logged in [docs/notes.md](docs/notes.md)
 
 ## How to run
@@ -79,7 +79,7 @@ python -m elec.pipeline --backfill 2025-01-01     # ~2 years of prices + weather
 python -m elec.forecast.model backtest --days 70  # walk-forward evaluation (~1.5 min)
 streamlit run dashboard/app.py                    # http://localhost:8501
 ```
-Daily afterwards: `python -m elec.pipeline` (that's what `.github/workflows/ingest.yml` runs at 12:30 UTC).
+Daily afterwards: `python -m elec.pipeline` (that's what `.github/workflows/ingest.yml` runs at 12:30 UTC, with a backup run at 15:17 because GitHub can start scheduled jobs late).
 
 ### MCP server (Claude Desktop / Claude Code / any MCP client)
 ```json
@@ -97,7 +97,7 @@ Tools (all read-only): `get_prices(day)`, `cheapest_hours(day, hours=3, contiguo
 src/elec/ingest/      prices (entsoe, sahkotin, porssisahko), weather (FMI), grid (Fingrid), http retry
 src/elec/db/          schema.sql, conn, queries (shared read helpers)
 src/elec/forecast/    baseline.py, model.py (features, HistGB, walk-forward backtest)
-src/elec/analysis/    cheapest window / slots, monthly savings, consumer price
+src/elec/analysis/    cheapest window / slots, best time per chore, cheap/pricey levels, savings
 src/elec/mcp_server/  MCP tools over the data
 src/elec/pipeline.py  daily run: ingest all → forecast; non-zero exit if any step fails
 dashboard/            Streamlit app

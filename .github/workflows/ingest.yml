@@ -4,11 +4,18 @@ on:
   schedule:
     # Nordic day-ahead prices are published ~12:45 CET; run a bit after (UTC). NFR-2: < 2 h.
     - cron: "30 12 * * *"
+    # Backup: GitHub can start scheduled runs hours late or skip them. Re-running is safe
+    # (prices are upserted, forecasts are stored per issue time).
+    - cron: "17 15 * * *"
   workflow_dispatch:
     inputs:
       backfill:
         description: "Backfill from UTC date (YYYY-MM-DD), empty = normal daily run"
         required: false
+
+# a late main run and the backup must not write at the same time
+concurrency:
+  group: ingest
 
 jobs:
   ingest:

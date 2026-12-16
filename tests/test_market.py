@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from elec.analysis.market import day_stats, hourly_ladder, to_ohlc
+from elec.analysis.market import best_time, hourly_mean, price_level
 
 TZ = "Europe/Helsinki"
 
@@ -14,40 +14,63 @@ def _day(day: str, values=None) -> pd.Series:
     return pd.Series(list(vals), index=idx, dtype=float)
 
 
-def test_ohlc_takes_first_max_min_last_of_each_hour():
-    s = _day("2026-12-07", [10, 30, 5, 20] * 24)
-    c = to_ohlc(s)
-    assert len(c) == 24
-    first = c.iloc[0]
-    assert (first["open"], first["high"], first["low"], first["close"]) == (10, 30, 5, 20)
-    assert first["mean"] == pytest.approx(16.25)
-    assert c.index[0] == pd.Timestamp("2026-12-07 00:00", tz=TZ)   # Helsinki wall clock
+def _hourly(day: str, by_hour: dict[int, float], default: float = 100.0) -> pd.Series:
+    return _day(day, [by_hour.get(i // 4, default) for i in range(96)])
 
 
-@pytest.mark.parametrize(("day", "slots", "candles"), [
+def test_hourly_mean_averages_slots_on_the_helsinki_clock():
+    h = hourly_mean(_day("2026-12-07", [10, 30, 5, 20] * 24))
+    assert len(h) == 24
+    assert h.iloc[0] == pytest.approx(16.25)
+    assert h.index[0] == pd.Timestamp("2026-12-07 00:00", tz=TZ)
+    assert hourly_mean(pd.Series(dtype=float)).empty
+
+
+@pytest.mark.parametrize(("day", "slots", "hours"), [
     ("2026-03-29", 92, 23),    # spring forward: 03:00 → 04:00
     ("2026-10-25", 100, 25),   # fall back: 03:00–04:00 happens twice
 ])
-def test_ohlc_follows_wall_clock_on_dst_days(day, slots, candles):
+def test_hourly_mean_follows_wall_clock_on_dst_days(day, slots, hours):
     s = _day(day)
     assert len(s) == slots
-    c = to_ohlc(s)
-    assert len(c) == candles
-    assert c["open"].tolist() == sorted(c["open"].tolist())   # no hour merged or reordered
+    h = hourly_mean(s)
+    assert len(h) == hours
+    assert h.is_monotonic_increasing   # no hour merged or reordered
 
 
-def test_day_stats():
-    s = _day("2026-12-07", [-1.0, 4.0, 2.0, 3.0] * 24)
-    st = day_stats(s)
-    assert st["high"] == 4 and st["low"] == -1 and st["range"] == 5
-    assert st["avg"] == pytest.approx(2.0)
-    assert st["negative_slots"] == 24 and st["slots"] == 96
-    assert day_stats(pd.Series(dtype=float)) == {}
+@pytest.mark.parametrize(("price", "reference", "level"), [
+    (80, 100, "cheap"), (90, 100, "normal"), (110, 100, "normal"), (120, 100, "pricey"),
+    (1, 3, "normal"),       # near zero: 2 €/MWh apart is not a real difference
+    (-10, 0, "cheap"), (-20, -30, "pricey"),   # negative reference keeps the right direction
+])
+def test_price_level(price, reference, level):
+    assert price_level(price, reference) == level
 
 
-def test_hourly_ladder_starts_at_current_hour_and_stops_at_published_data():
-    s = _day("2026-12-07", [float(i // 4) for i in range(96)])      # price = hour number
-    now = pd.Timestamp("2026-12-07 21:40", tz=TZ).tz_convert("UTC")
-    lad = hourly_ladder(s, now, hours=12)
-    assert list(lad.values) == [21.0, 22.0, 23.0]                     # only 3 hours left
-    assert lad.index[0] == pd.Timestamp("2026-12-07 21:00", tz=TZ)
+def test_best_time_respects_allowed_hours():
+    s = _hourly("2026-12-07", {3: 1.0, 19: 50.0})        # night is cheapest, but not for a sauna
+    w = best_time(s, 1, earliest=16, latest=23)
+    assert w["start"] == pd.Timestamp("2026-12-07 19:00", tz=TZ)
+    assert best_time(s, 1)["start"] == pd.Timestamp("2026-12-07 03:00", tz=TZ)
+
+
+def test_best_time_restricted_window_never_spans_two_days():
+    # cheapest slots: last allowed hour of Monday and first allowed hour of Tuesday
+    s = pd.concat([_hourly("2026-12-07", {22: 1.0}), _hourly("2026-12-08", {16: 1.0})])
+    w = best_time(s, 2, earliest=16, latest=23)
+    assert w["end"] - w["start"] == pd.Timedelta(hours=2)
+    assert w["avg_price"] == pytest.approx(50.5)
+
+
+def test_best_time_unrestricted_may_cross_midnight():
+    s = pd.concat([_hourly("2026-12-07", {23: 1.0}), _hourly("2026-12-08", {0: 1.0})])
+    assert best_time(s, 2)["start"] == pd.Timestamp("2026-12-07 23:00", tz=TZ)
+
+
+def test_best_time_skips_days_without_enough_hours_left():
+    monday, tuesday = _hourly("2026-12-07", {22: 1.0}), _hourly("2026-12-08", {18: 40.0})
+    late = monday[monday.index >= pd.Timestamp("2026-12-07 22:30", tz=TZ)]
+    assert best_time(late, 1.5, earliest=16, latest=23) is None
+    assert best_time(pd.Series(dtype=float), 1) is None
+    w = best_time(pd.concat([late, tuesday]), 1, earliest=16, latest=23)
+    assert w["start"] == pd.Timestamp("2026-12-08 18:00", tz=TZ)

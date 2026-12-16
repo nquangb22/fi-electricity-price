@@ -1,4 +1,7 @@
-"""Streamlit dashboard, trading-terminal style. Run: streamlit run dashboard/app.py"""
+"""Streamlit dashboard for households: is power cheap now, and when should I use it?
+
+Run: streamlit run dashboard/app.py
+"""
 
 from __future__ import annotations
 
@@ -8,71 +11,107 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
 
 from elec.analysis.cheapest import cheapest_window, monthly_savings, to_consumer_c_kwh
-from elec.analysis.market import day_stats, hourly_ladder, to_ohlc
+from elec.analysis.market import best_time, hourly_mean, price_level
 from elec.db import queries
 from elec.db.conn import get_engine
 
 TZ = "Europe/Helsinki"
 MODEL = "hgb_v1"
 
-st.set_page_config(page_title="FI electricity prices", page_icon="⚡", layout="wide")
+# name, kWh per run, hours, allowed local hours (nobody heats the sauna at 3 am)
+CHORES = [
+    ("Car charging", 10.0, 3, (0, 24)),
+    ("Sauna", 7.0, 1.5, (16, 23)),
+    ("Laundry", 1.0, 2, (7, 22)),
+    ("Dishwasher", 1.0, 2, (0, 24)),
+]
 
-# ---------- theme tokens (light / dark follow the viewer's Streamlit theme) ----------
-# Palette: validated categorical slots (blue, orange, aqua, red, violet) for both modes.
-# Candles: up = hollow aqua, down = filled red — shape is the second channel for CVD.
+st.set_page_config(page_title="Finnish electricity price", page_icon=":material/bolt:",
+                   layout="wide")
 
-# Text never depends on the detected theme: it inherits the colour of whatever theme the
-# browser actually shows (CSS `inherit`, Plotly via theme="streamlit"). If detection were
-# wrong or late we'd get dark text on a dark page. DARK only fine-tunes series hues and the
-# heatmap ramp, where a wrong guess still stays readable.
+# ---------- look ----------
+# The band at the top is navy in both themes, so its colours are fixed. Below it, text inherits
+# the active theme and CSS uses light-dark(), which follows the theme the browser really shows.
+# DARK only picks chart fills, where a wrong guess still stays readable.
 DARK = (st.context.theme.type or "light") == "dark"
-T = {
-    "muted": "#898781",                        # mid grey: readable on white and on black
-    "grid": "rgba(128,128,128,0.18)",
-    "axis": "rgba(128,128,128,0.35)",
-    "border": "rgba(128,128,128,0.28)",
-    "panel": "rgba(128,128,128,0.06)",
-    "mid": "rgba(128,128,128,0.45)",           # diverging midpoint (ladder bars)
-    "good": "#0ca30c",                         # up-move text: status green, >=3:1 on both surfaces
-    "bad": "#d03b3b",                          # down-move text: status red, >=3:1 on both surfaces
-    "price": "#3987e5" if DARK else "#2a78d6",
-    "forecast": "#d95926" if DARK else "#eb6834",
-    "up": "#199e70" if DARK else "#1baf7a",
-    "down": "#e66767" if DARK else "#e34948",
-    "wind": "#9085e9" if DARK else "#6250d6",
-}
-# Sequential blue ramp (light → dark); in dark mode the low end sits near the surface.
-BLUE_RAMP = ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]
-SEQ = BLUE_RAMP[::-1] if DARK else BLUE_RAMP
+NAVY, BAND_TEXT, BAND_MUTED = "#13213c", "#f3f6fb", "#a3b3cc"
+MUTED = "#7f8da3"                          # readable on white and on near-black
+GRID = "rgba(127,141,163,0.22)"
+FONT = "'Hanken Grotesk', system-ui, sans-serif"
+# Mint–slate–coral: checked for colour-blind separation on navy, white and near-black. The
+# average line and the wording carry the same information without colour.
+BAND_LEVEL = {"cheap": "#23b390", "normal": "#62779b", "pricey": "#ea7145"}
+PAGE_LEVEL = BAND_LEVEL if DARK else {"cheap": "#0f9f86", "normal": "#aab7c8", "pricey": "#e8683a"}
+WORD = {"cheap": "cheap", "normal": "near average", "pricey": "expensive"}
 
-st.markdown(f"""
+
+def rgba(hex_: str, a: float) -> str:
+    h = hex_.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+
+st.markdown("""
 <style>
-.block-container {{ padding-top: 2.4rem; padding-bottom: 2rem; }}
-.tk, .panel {{ color: inherit; border:1px solid {T['border']}; border-radius:12px;
-              background:{T['panel']}; }}
-.tk {{ display:flex; flex-wrap:wrap; gap:1.2rem 2.4rem; align-items:flex-end;
-      padding: 1rem 1.2rem; margin-bottom: .8rem; }}
-.tk .sym {{ font-weight:700; letter-spacing:.04em; font-size:.95rem; }}
-.tk .sub {{ opacity:.6; font-size:.78rem; }}
-.tk .px {{ font-size:3rem; font-weight:650; line-height:1; }}
-.tk .unit {{ opacity:.75; font-size:1rem; margin-left:.35rem; }}
-.tk .chg {{ font-size:1rem; font-weight:600; margin-left:.8rem; }}
-.tk .cells {{ display:flex; flex-wrap:wrap; gap:.6rem 1.8rem; }}
-.tk .cell .k {{ opacity:.6; font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }}
-.tk .cell .v {{ font-size:1.05rem; font-weight:600; }}
-.dim {{ opacity:.6; font-size:.85em; font-weight:400; }}
-.panel {{ padding:.8rem .9rem; margin-bottom:.8rem; }}
-.panel h4 {{ margin:0 0 .5rem 0; font-size:.78rem; text-transform:uppercase; letter-spacing:.06em;
-            opacity:.6; font-weight:600; color: inherit; }}
-.panel table {{ width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }}
-.panel td {{ padding:.18rem 0; color: inherit; font-size:.88rem; border:none; }}
-.panel td.k {{ opacity:.75; }}
-.panel td.r {{ text-align:right; }}
-.bar {{ height:6px; border-radius:3px; }}
-.legend-note {{ opacity:.6; font-size:.75rem; margin-top:.4rem; }}
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stAppViewContainer"] { overflow-x: clip; }
+.block-container { max-width: 1160px; padding: 0 1.25rem 4rem; }
+.block-container h2 { font-size: 1.5rem; font-weight: 700; letter-spacing: -.01em; padding: 0 0 .2rem; }
+
+/* full-width navy band */
+.st-key-band { background: #13213c; color: #f3f6fb; padding: 1.5rem 0 1.75rem; margin-bottom: 2rem;
+  box-shadow: 0 0 0 100vmax #13213c; clip-path: inset(-3rem -100vmax 0); }
+.st-key-band p { margin: 0; }
+.st-key-band [data-testid="stWidgetLabel"] p { color: #a3b3cc; }
+.st-key-band button[role="radio"] { background: transparent; color: #a3b3cc;
+  border-color: rgba(255,255,255,.22); }
+.st-key-band button[role="radio"]:hover { color: #fff; background: rgba(255,255,255,.08); }
+.st-key-band button[role="radio"][aria-checked="true"] { background: #f3f6fb; color: #13213c;
+  border-color: #f3f6fb; }
+.brand { font-weight: 700; font-size: 1.05rem; }
+.brand span { color: #a3b3cc; font-weight: 400; margin-left: .6rem; font-size: .9rem; }
+.band-h { font-size: clamp(2rem, 4.6vw, 3.1rem); font-weight: 700; line-height: 1.06;
+  letter-spacing: -.02em; max-width: 20ch; margin: 1.2rem 0 1.6rem; text-wrap: balance; }
+.facts { margin-bottom: 1.6rem; display: grid; grid-template-columns: 1.1fr 1.5fr 1fr 1fr; border-top: 1px solid rgba(255,255,255,.18); }
+.facts > div { padding: 1rem 1.25rem .4rem; border-left: 1px solid rgba(255,255,255,.18); min-width: 0; }
+.facts > div:first-child { padding-left: 0; border-left: 0; }
+.facts .k, .facts .n { color: #a3b3cc; font-size: .9rem; }
+.facts .v { font-size: 1.9rem; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }
+.facts .v small { font-size: .95rem; font-weight: 400; color: #a3b3cc; letter-spacing: 0; margin-left: .25rem; }
+.sub-h { font-weight: 650; font-size: 1.1rem; }
+.keys { display: flex; flex-wrap: wrap; gap: .35rem 1.3rem; font-size: .88rem; color: #a3b3cc; }
+.dot { display: inline-block; width: .68em; height: .68em; border-radius: 2px; margin-right: .45em; }
+
+/* schedule */
+.plan { width: 100%; margin-bottom: .9rem; }
+.plan .row { display: grid; grid-template-columns: 9.5rem minmax(0,1fr) 11.5rem; gap: 0 1.5rem;
+  align-items: center; padding: .95rem 0; border-top: 1px solid light-dark(#dbe2eb, #26344f); }
+.plan .row:last-child { border-bottom: 1px solid light-dark(#dbe2eb, #26344f); }
+.plan b { font-weight: 650; font-size: 1.05rem; }
+.plan small { display: block; font-size: .87rem; color: light-dark(#5a6a82, #9fb0c9); }
+.plan .when { text-align: right; font-variant-numeric: tabular-nums; }
+.plan .rail { position: relative; height: 12px; border-radius: 3px; background: light-dark(#e9eef4, #1b2945); }
+.plan .rail i { position: absolute; top: 0; height: 100%; border-radius: 3px; min-width: 4px;
+  background: light-dark(#0f9f86, #23b390); }
+.plan .rail u { position: absolute; top: -4px; height: 20px; width: 1px; background: light-dark(#a9b6c7, #4b5d7e); }
+.plan .scale { padding: 0 0 .35rem; border: 0; }
+.plan .scale div { position: relative; height: 1.2rem; }
+.plan .scale div span { position: absolute; font-size: .82rem; white-space: nowrap; color: light-dark(#5a6a82, #9fb0c9); }
+.save { margin: .6rem 0 .9rem; font-size: 3.4rem; font-weight: 700; line-height: 1; letter-spacing: -.03em; }
+.save small { font-size: 1.05rem; font-weight: 400; letter-spacing: 0; margin-left: .4rem;
+  color: light-dark(#5a6a82, #9fb0c9); }
+
+@media (max-width: 700px) {
+  .brand span { display: block; margin: 0; }
+  .facts { grid-template-columns: 1fr 1fr; }
+  .facts > div { padding: .8rem 0 .7rem; border-left: 0; }
+  .facts > div:nth-child(-n+2) { grid-column: 1 / -1; border-bottom: 1px solid rgba(255,255,255,.18); }
+  .plan .row { grid-template-columns: 1fr auto; gap: .7rem 1rem; }
+  .plan .rail, .plan .scale div { grid-column: 1 / -1; order: 3; }
+  .plan .scale > span { display: none; }
+  .plan .scale div { order: 0; }
+}
 </style>""", unsafe_allow_html=True)
 
 
@@ -94,11 +133,6 @@ def load_forecasts(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=900)
-def load_grid(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    return queries.load_grid(start, end, engine=engine())
-
-
-@st.cache_data(ttl=900)
 def last_updated() -> dict:
     return queries.last_updated(engine=engine())
 
@@ -108,7 +142,6 @@ def bounds(day):
 
 
 now = pd.Timestamp.now(tz=TZ)
-now_utc = now.tz_convert("UTC")
 today = now.normalize().tz_localize(None)
 tomorrow = today + pd.Timedelta(days=1)
 day_after = today + pd.Timedelta(days=2)
@@ -122,9 +155,8 @@ if meta["last_slot"] is None:
     st.info("No data yet — run `python -m elec.pipeline --backfill 2025-01-01` first.")
     st.stop()
 
-prices = load_prices(bounds(today - pd.Timedelta(days=45))[0], bounds(day_after)[1])
+prices = load_prices(bounds(today - pd.Timedelta(days=31))[0], bounds(tomorrow)[1])
 fc_all = load_forecasts(bounds(today - pd.Timedelta(days=15))[0], bounds(day_after)[1])
-grid = load_grid(bounds(today - pd.Timedelta(days=31))[0], bounds(tomorrow)[1])
 
 
 def day_slice(s: pd.Series, day) -> pd.Series:
@@ -133,6 +165,11 @@ def day_slice(s: pd.Series, day) -> pd.Series:
 
 
 p_today, p_tom = day_slice(prices, today), day_slice(prices, tomorrow)
+if p_today.empty:
+    st.warning(f"Today's prices are missing. The newest price is from "
+               f"{meta['last_slot'].tz_convert(TZ):%a %d %b %H:%M}, so the daily update "
+               "has probably failed.")
+    st.stop()
 tomorrow_out = len(p_tom) >= 92
 forecast_day = day_after if tomorrow_out else tomorrow
 
@@ -146,429 +183,360 @@ def forecast_wide(day) -> pd.DataFrame:
 
 
 fw = forecast_wide(forecast_day)
+has_forecast = MODEL in fw
 
 
-# ---------- controls (toolbar under the ticker; ticker is filled in once values are known) ----------
+# ---------- formatting ----------
 
-ticker = st.empty()
-c = st.columns([1.3, 1.3, 1.1, 1.6])
-unit = c[0].segmented_control("Unit", ["c/kWh", "€/MWh"], default="c/kWh",
-                              help="c/kWh incl. 25.5 % VAT is what households see (energy part "
-                                   "only). €/MWh excl. VAT is the wholesale market price.")
-frame = c[1].segmented_control("Range", ["1D", "2D", "1W", "1M"], default="2D")
-interval = c[2].segmented_control("Candles", ["15m", "1h", "4h"], default="1h")
-hours = c[3].segmented_control("Window", [1, 2, 3, 4, 6], default=3,
-                               format_func=lambda h: f"{h} h",
-                               help="Length of the cheapest-window search (e.g. 3 h of EV charging)")
-unit, frame, interval, hours = unit or "c/kWh", frame or "2D", interval or "1h", hours or 3
+def day_word(ts: pd.Timestamp) -> str:
+    d = ts.tz_convert(TZ).normalize().tz_localize(None)
+    return {today: "today", tomorrow: "tomorrow"}.get(d, f"{d:%A}")
+
+
+def span(w: dict) -> str:
+    # word joiners (U+2060) keep the range on one line
+    return f"{w['start'].tz_convert(TZ):%H:%M}\u2060–\u2060{w['end'].tz_convert(TZ):%H:%M}"
+
+
+CONFIG = {"displayModeBar": False, "scrollZoom": False}
+
+
+def style(fig: go.Figure, height: int, legend: bool = False, muted: str = MUTED,
+          grid: str = GRID) -> go.Figure:
+    fig.update_layout(
+        height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font={"family": FONT, "size": 13},
+        margin={"l": 4, "r": 4, "t": 30, "b": 4}, showlegend=legend, dragmode=False,
+        legend={"orientation": "h", "x": 0, "y": 1.0, "yanchor": "bottom",
+                "bgcolor": "rgba(0,0,0,0)"},
+        hoverlabel={"font": {"family": FONT, "size": 14}},
+    )
+    fig.update_xaxes(showgrid=False, zeroline=False, tickfont={"color": muted}, fixedrange=True)
+    fig.update_yaxes(gridcolor=grid, zeroline=False, tickfont={"color": muted}, nticks=5,
+                     ticksuffix=" ", fixedrange=True)
+    return fig
+
+
+# ---------- what we know right now ----------
+
+slot = now.tz_convert("UTC").floor("15min")
+upcoming = prices[prices.index >= slot]
+cur = float(upcoming.iloc[0]) if not upcoming.empty else float(p_today.iloc[-1])
+avg_today = float(p_today.mean())
+level = price_level(cur, avg_today)
+
+hour0 = now.floor("1h")
+actual = hourly_mean(prices[prices.index >= hour0.tz_convert("UTC")])
+guess = hourly_mean(fw[MODEL]) if has_forecast and not tomorrow_out else pd.Series(dtype=float)
+# The market day follows Central European Time, so tomorrow's first Helsinki hour is published
+# a day early: real prices win wherever both exist.
+guess = guess[~guess.index.isin(actual.index)]
+bars = actual.to_frame("v").assign(forecast=False)
+if len(guess):
+    bars = pd.concat([bars, guess.to_frame("v").assign(forecast=True)])
+bars["level"] = [price_level(v, avg_today) for v in bars["v"]]
+
+# "cheap until 08:00": the first later hour with another level, among published prices only
+change = next((t for t in actual.index[1:] if bars.loc[t, "level"] != level), None)
+headline = f"Electricity is {WORD[level]} " + (
+    f"until {change:%H:%M}{' tomorrow' if day_word(change) == 'tomorrow' else ''}"
+    if change is not None else "right now")
+
+
+# ---------- navy band: headline, key figures, hourly chart ----------
+
+with st.container(key="band"):
+    with st.container(horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center"):
+        fetched = meta["fetched"]
+        st.markdown('<div class="brand">Finnish electricity price'
+                    + (f"<span>Updated {fetched.tz_convert(TZ):%a %d %b, %H:%M}</span>"
+                       if fetched is not None else "") + "</div>",
+                    unsafe_allow_html=True, width="content")
+        unit = st.segmented_control(
+            "Unit", ["c/kWh", "€/MWh"], default="c/kWh", label_visibility="collapsed",
+            width="content") or "c/kWh"
+    band_top = st.container()
+    with st.container(horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center"):
+        st.markdown('<div class="sub-h">Price by hour</div>', unsafe_allow_html=True,
+                    width="content")
+        hours = st.segmented_control(
+            "Cheapest window", [1, 2, 3, 4, 5, 6], default=3, format_func=lambda h: f"{h} h",
+            label_visibility="collapsed", width="content") or 3
+    band_chart = st.container()
+
 consumer = unit == "c/kWh"
-dec = 2 if consumer else 1
 
 
 def conv(x):
     return to_consumer_c_kwh(x) if consumer else x
 
 
-def num(x, sign=False) -> str:
-    return f"{conv(x):+.{dec}f}" if sign else f"{conv(x):.{dec}f}"
+def num(x) -> str:
+    return f"{conv(x):.1f}"
 
 
-def hm(ts) -> str:
-    return f"{ts.tz_convert(TZ):%H:%M}"
+def versus(x: float, ref: float, ref_name: str) -> str:
+    """'34 % below average'. A percentage only makes sense against a clearly positive reference."""
+    if ref <= 5:
+        return ""
+    d = x / ref - 1
+    return f"Same as {ref_name}" if abs(d) < 0.01 else \
+        f"{abs(d):.0%} {'below' if d < 0 else 'above'} {ref_name}"
 
 
-# ---------- ticker header ----------
-
-past = prices[prices.index <= now_utc]
-cur = float(past.iloc[-1]) if not past.empty else np.nan
-prev = float(past.iloc[-2]) if len(past) > 1 else np.nan
-st_today = day_stats(p_today)
-upcoming = prices[prices.index >= now_utc.floor("15min")]
-best = cheapest_window(upcoming, hours) if len(upcoming) >= hours * 4 else None
-
-chg = conv(cur) - conv(prev)
-pct = (cur - prev) / abs(prev) if prev else np.nan
-arrow, chg_col = ("▲", T["good"]) if chg > 0 else ("▼", T["bad"]) if chg < 0 else ("■", T["muted"])
-fetched = meta["fetched"].tz_convert(TZ) if meta["fetched"] is not None else None
+best = best_time(upcoming, hours)
+maybe = cheapest_window(fw[MODEL], hours) if has_forecast and not tomorrow_out else None
 
 
-def cell(k: str, v: str) -> str:
-    return f'<div class="cell"><div class="k">{html.escape(k)}</div><div class="v">{v}</div></div>'
+def fact(k: str, v: str, small: str, note: str) -> str:
+    return (f'<div><div class="k">{k}</div><div class="v">{v}<small>{small}</small></div>'
+            f'<div class="n">{note}</div></div>')
 
 
-cells = [cell("Day high", num(st_today["high"])), cell("Day low", num(st_today["low"])),
-         cell("Day avg", num(st_today["avg"]))] if st_today else []
-if tomorrow_out:
-    d = conv(p_tom.mean()) - conv(p_today.mean())
-    cells.append(cell("Tomorrow avg", f'{num(p_tom.mean())} <span style="color:'
-                      f'{T["good"] if d > 0 else T["bad"]};font-size:.85rem">{d:+.{dec}f}</span>'))
+# before tomorrow's prices are out we only know the rest of today, so don't claim more than that
+if best is None:
+    cheapest = fact(f"Cheapest {hours} h", "–", "", "Known when tomorrow's prices are out")
 else:
-    cells.append(cell("Tomorrow", "≈ 14:00 release"))
-if best:
-    day_lbl = "today" if best["start"].tz_convert(TZ).normalize().tz_localize(None) == today \
-        else f"{best['start'].tz_convert(TZ):%a}"
-    cells.append(cell(f"Best {hours} h ahead", f"{hm(best['start'])}–{hm(best['end'])} "
-                      f'<span class="dim">{day_lbl}</span>'))
+    note = f"{num(best['avg_price'])} {unit} on average"
+    if maybe and maybe["avg_price"] < best["avg_price"]:
+        note = f"Forecast: {num(maybe['avg_price'])} tomorrow {span(maybe)}"
+    cheapest = fact(f"Cheapest {hours} h{'' if tomorrow_out else ' of published prices'}",
+                    span(best), day_word(best["start"]), note)
+if tomorrow_out:
+    tom = fact("Tomorrow's average", num(p_tom.mean()), "",
+               versus(float(p_tom.mean()), avg_today, "today"))
+elif has_forecast:
+    tom = fact("Tomorrow, forecast", num(fw[MODEL].mean()), "",
+               versus(float(fw[MODEL].mean()), avg_today, "today"))
+else:
+    tom = fact("Tomorrow's average", "–", "", "Published around 14:00")
 
-pct_txt = f" ({pct:+.1%})" if np.isfinite(pct) and abs(prev) > 0.5 else ""
-ticker.markdown(f"""
-<div class="tk">
-  <div>
-    <div class="sym">FI · SPOT</div>
-    <div class="sub">Day-ahead · Finland · 15-min slots
-      {f'· updated {fetched:%a %d %b %H:%M}' if fetched else ''}</div>
-    <div style="margin-top:.45rem">
-      <span class="px">{num(cur) if np.isfinite(cur) else '–'}</span><span class="unit">{unit}</span>
-      <span class="chg" style="color:{chg_col}">{arrow} {abs(chg):.{dec}f}{pct_txt}</span>
-    </div>
-    <div class="sub">now ({hm(past.index[-1]) if not past.empty else '–'} slot) vs previous 15 min</div>
-  </div>
-  <div class="cells">{''.join(cells)}</div>
-</div>""", unsafe_allow_html=True)
-
-
-# ---------- chart helpers ----------
-
-FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif"
-CONFIG = {"displayModeBar": False, "scrollZoom": False}
+band_top.markdown(
+    f'<div class="band-h">{headline}</div><div class="facts">'
+    + fact("Price now", num(cur), unit, versus(cur, avg_today, "today's average"))
+    + cheapest
+    + fact("Today's average", num(avg_today), "",
+           f"{num(p_today.min())} to {num(p_today.max())}")
+    + tom + "</div>", unsafe_allow_html=True)
 
 
-def style(fig: go.Figure, height: int, legend: bool = True) -> go.Figure:
-    fig.update_layout(
-        height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font={"family": FONT, "size": 12},
-        margin={"l": 8, "r": 64, "t": 28 if legend else 8, "b": 8},
-        hovermode="x unified", showlegend=legend,
-        legend={"orientation": "h", "x": 0, "y": 1.0, "yanchor": "bottom", "traceorder": "normal",
-                "bgcolor": "rgba(0,0,0,0)"},
-    )
-    fig.update_xaxes(showgrid=False, linecolor=T["axis"], tickcolor=T["axis"],
-                     tickfont={"color": T["muted"]}, showspikes=True, spikemode="across",
-                     spikethickness=1, spikecolor=T["muted"], spikedash="solid", spikesnap="cursor")
-    fig.update_yaxes(gridcolor=T["grid"], gridwidth=1, zeroline=False, side="right",
-                     tickfont={"color": T["muted"]}, showline=False, ticks="")
-    return fig
+def pos(ts: pd.Timestamp) -> float:
+    """Hours since the first bar. Elapsed time, so DST days need no special case."""
+    return (ts - hour0) / pd.Timedelta(hours=1)
 
 
-def add_band(fig, wide, row=None, col=None):
-    if f"{MODEL}_p10" not in wide:
-        return
-    x = wide.index.tz_convert(TZ)
-    kw = {"row": row, "col": col} if row else {}
-    fig.add_trace(go.Scatter(x=x, y=conv(wide[f"{MODEL}_p90"]), line={"width": 0},
-                             line_shape="hv", showlegend=False, hoverinfo="skip"), **kw)
-    fig.add_trace(go.Scatter(x=x, y=conv(wide[f"{MODEL}_p10"]), line={"width": 0},
-                             line_shape="hv", fill="tonexty", name="P10–P90", legendrank=3,
-                             fillcolor=_rgba(T["forecast"], 0.12), hoverinfo="skip"), **kw)
+with band_chart:
+    x = np.array([pos(t) for t in bars.index]) + 0.5
+    n_hours = float(x[-1] + 0.5)
+    label = [f"{day_word(t).capitalize()} {t:%H}:00–{t + pd.Timedelta(hours=1):%H}:00"
+             f"{', forecast' if f else ''}"
+             for t, f in zip(bars.index, bars["forecast"], strict=True)]
+    fig = go.Figure(go.Bar(
+        x=x, y=conv(bars["v"]), width=0.78, customdata=label,
+        marker={"color": [rgba(BAND_LEVEL[lv], 0.5 if f else 1.0)
+                          for lv, f in zip(bars["level"], bars["forecast"], strict=True)],
+                "cornerradius": 3, "line": {"width": 0}},
+        hovertemplate="%{customdata}<br><b>%{y:.1f} " + unit + "</b><extra></extra>"))
+    if best:
+        a, b = pos(best["start"]), min(pos(best["end"]), n_hours)
+        fig.add_vrect(x0=a, x1=b, fillcolor="#ffffff", opacity=0.1, line_width=0, layer="below")
+        mid = (a + b) / 2 / n_hours      # keep the label inside the plot near either edge
+        at, anchor = (a, "left") if mid < 0.12 else (b, "right") if mid > 0.88 \
+            else ((a + b) / 2, "center")
+        fig.add_annotation(x=at, xanchor=anchor, y=1, yref="paper", yanchor="bottom",
+                           text=f"Cheapest {hours} h", showarrow=False,
+                           font={"color": BAND_TEXT, "size": 13})
+    fig.add_hline(y=conv(avg_today), line_width=1.5, line_dash="6px,4px", line_color=BAND_MUTED,
+                  layer="below")
+    ticks = [t for t in bars.index if t.hour % 6 == 0]
+    midnight = next((t for t in bars.index[1:] if t.hour == 0), None)
+    if midnight is not None:
+        fig.add_vline(x=pos(midnight), line_width=1, line_color="rgba(255,255,255,0.28)")
+    style(fig, 330, muted=BAND_MUTED, grid="rgba(255,255,255,0.09)")
+    # theme=None switches off Streamlit's automatic margins, so leave room for the axis labels
+    fig.update_layout(margin={"l": 34, "r": 4, "t": 30, "b": 48},
+                      hoverlabel={"bgcolor": BAND_TEXT, "bordercolor": BAND_TEXT,
+                                  "font": {"color": NAVY}})
+    fig.update_xaxes(range=[0, n_hours], tickvals=[pos(t) for t in ticks],
+                     ticktext=[f"{t:%H}:00" + (f"<br><b>{t:%a %d %b}</b>" if t.hour == 0 else "")
+                               for t in ticks])
+    st.plotly_chart(fig, width="stretch", theme=None, config=CONFIG)
 
+    def key(color: str, text: str) -> str:
+        return f'<span><span class="dot" style="background:{color}"></span>{text}</span>'
 
-def _rgba(hex_: str, a: float) -> str:
-    h = hex_.lstrip("#")
-    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
-
-
-def window_rect(fig, w, row=1):
-    fig.add_vrect(x0=w["start"].tz_convert(TZ), x1=w["end"].tz_convert(TZ), row=row, col=1,
-                  fillcolor=T["muted"], opacity=0.13, line_width=0, layer="below")
-
-
-def window_legend(fig, label, rank, row=1):
-    """vrects can't appear in a legend, so add a legend-only square in the same colour."""
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=label, legendrank=rank,
-                             marker={"symbol": "square", "size": 12, "color": T["muted"],
-                                     "opacity": 0.35}, hoverinfo="skip"), row=row, col=1)
-
-
-# ---------- main chart + side panel ----------
-
-days_back = {"1D": 0, "2D": 0, "1W": 6, "1M": 29}[frame]
-x_start = bounds(today - pd.Timedelta(days=days_back))[0]
-last_day = today if frame == "1D" else (tomorrow if tomorrow_out else today)
-show_fc = frame != "1D" and not fw.empty
-x_end = bounds(forecast_day if show_fc else last_day)[1]
-view = prices[(prices.index >= x_start) & (prices.index < bounds(last_day)[1])]
-
-main, side = st.columns([3.3, 1], gap="medium")
-
-with main:
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22],
-                        vertical_spacing=0.04)
-    if interval == "15m":
-        fig.add_trace(go.Scatter(x=view.index.tz_convert(TZ), y=conv(view), name="Spot 15m",
-                                 line={"color": T["price"], "width": 2}, line_shape="hv",
-                                 legendrank=1,
-                                 hovertemplate="%{y:." + str(dec) + "f} " + unit + "<extra></extra>"),
-                      row=1, col=1)
-    else:
-        o = to_ohlc(view, interval)
-        fig.add_trace(go.Candlestick(
-            x=o.index, open=conv(o["open"]), high=conv(o["high"]), low=conv(o["low"]),
-            close=conv(o["close"]), name=f"Spot {interval}", whiskerwidth=0,
-            legendrank=1,
-            increasing={"line": {"color": T["up"], "width": 1.2}, "fillcolor": "rgba(0,0,0,0)"},
-            decreasing={"line": {"color": T["down"], "width": 1.2}, "fillcolor": T["down"]}),
-            row=1, col=1)
-    if show_fc:
-        # in candle mode the forecast follows the candle interval: a dashed 15-min step line
-        # breaks into fragments, an hourly one reads as a clean projection
-        fwv = fw if interval == "15m" else \
-            fw.set_axis(fw.index.tz_convert(TZ)).resample(interval).mean()
-        add_band(fig, fwv, row=1, col=1)
-        fig.add_trace(go.Scatter(x=fwv.index.tz_convert(TZ), y=conv(fwv[MODEL]), legendrank=2,
-                                 name=f"Forecast {forecast_day:%a}", line_shape="hv",
-                                 line={"color": T["forecast"], "width": 2, "dash": "dash"},
-                                 hovertemplate="%{y:." + str(dec) + "f} " + unit + " (forecast)"
-                                               "<extra></extra>"), row=1, col=1)
-    if frame in ("1D", "2D"):
-        for dp in (p_today, p_tom if frame == "2D" else pd.Series(dtype=float)):
-            if len(dp) >= 92:
-                window_rect(fig, cheapest_window(dp, hours))
-        if show_fc:
-            window_rect(fig, cheapest_window(fw[MODEL], hours))
-        window_legend(fig, f"Cheapest {hours} h", rank=4)
-    fig.add_vline(x=now.to_pydatetime(), line_width=1, line_color=T["muted"])
-    if np.isfinite(cur):   # last-price tag on the price axis, like a trading terminal
-        tag_col = T["up"] if chg > 0 else T["down"] if chg < 0 else T["muted"]
-        fig.add_hline(y=conv(cur), line_width=1, line_color=_rgba(tag_col, 0.6), row=1, col=1)
-        fig.add_annotation(x=1, xref="paper", xanchor="left", y=conv(cur), yref="y",
-                           text=f"<b>{num(cur)}</b>", showarrow=False, bgcolor=tag_col,
-                           font={"color": "#ffffff", "size": 11}, borderpad=3)
-
-    g = grid[(grid.index >= x_start) & (grid.index < x_end)] if not grid.empty else grid
-    if not g.empty:
-        if frame == "1M":
-            g = g.resample("1h").mean()
-        gx = g.index.tz_convert(TZ)
-        if "wind_mw" in g:
-            fig.add_trace(go.Scatter(x=gx, y=g["wind_mw"], name="Wind MW", legendrank=5,
-                                     line={"color": T["wind"], "width": 1.5}, fill="tozeroy",
-                                     fillcolor=_rgba(T["wind"], 0.10),
-                                     hovertemplate="%{y:,.0f} MW wind<extra></extra>"), row=2, col=1)
-        if "consumption_mw" in g:
-            fig.add_trace(go.Scatter(x=gx, y=g["consumption_mw"], name="Load MW", legendrank=6,
-                                     line={"color": T["muted"], "width": 1.5},
-                                     hovertemplate="%{y:,.0f} MW load<extra></extra>"), row=2, col=1)
-    style(fig, 600)
-    fig.update_layout(xaxis_rangeslider_visible=False)
-    fig.update_xaxes(range=[x_start.tz_convert(TZ), x_end.tz_convert(TZ)])
-    fig.update_yaxes(title={"text": unit, "font": {"color": T["muted"], "size": 11}}, row=1, col=1)
-    fig.update_yaxes(title={"text": "MW", "font": {"color": T["muted"], "size": 11}},
-                     tickformat="~s", row=2, col=1)
-    st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
+    keys = [key(BAND_LEVEL["cheap"], "Cheap"), key(BAND_LEVEL["normal"], "Average"),
+            key(BAND_LEVEL["pricey"], "Expensive"),
+            f"<span>Dashed line: today's average, {num(avg_today)} {unit}</span>"]
+    if bars["forecast"].any():
+        keys.append("<span>Faded bars: forecast</span>")
     if not tomorrow_out:
-        st.caption("Tomorrow's prices are published around **14:00** Finnish time — until then "
-                   "the dashed orange line is the model's forecast.")
-
-    with st.expander("Data table (15-min prices)"):
-        tbl = pd.DataFrame({"Time (Helsinki)": view.index.tz_convert(TZ).strftime("%a %d %b %H:%M"),
-                            f"Price ({unit})": conv(view).round(dec).to_numpy()})
-        st.dataframe(tbl.iloc[::-1], hide_index=True, width="stretch", height=280)
+        keys.append("<span>Tomorrow's prices are published around 14:00</span>" if now.hour < 15
+                    else "<span>Tomorrow's prices haven't arrived yet</span>")
+    st.markdown(f'<div class="keys">{"".join(keys)}</div>', unsafe_allow_html=True)
 
 
-def stats_table(rows: list[tuple[str, str]]) -> str:
-    return "<table>" + "".join(f'<tr><td class="k">{html.escape(k)}</td><td class="r">{v}</td></tr>'
-                               for k, v in rows) + "</table>"
+# ---------- schedule + savings ----------
+
+plan_col, save_col = st.columns([1.9, 1], gap="large")
+
+with plan_col:
+    st.header("When to use power", anchor=False)
+    known = float((upcoming.index[-1] - slot) / pd.Timedelta(hours=1) + 0.25) \
+        if not upcoming.empty else 1.0
+
+    def left(ts: pd.Timestamp) -> float:
+        return (ts - slot) / pd.Timedelta(hours=1) / known * 100
+
+    marks = [t for t in upcoming.index.tz_convert(TZ)
+             if t.minute == 0 and t.hour in (0, 12) and 17 < left(t) < 92]
+    scale = '<span style="left:0">Now</span>' + "".join(
+        f'<span style="left:{left(t):.1f}%;transform:translateX(-50%)">{t:%H:%M}</span>'
+        for t in marks)
+    lines = "".join(f'<u style="left:{left(t):.1f}%"></u>' for t in upcoming.index.tz_convert(TZ)
+                    if t.hour == 0 and t.minute == 0 and left(t) > 0)
+    rows = [f'<div class="row scale"><span></span><div>{scale}</div><span></span></div>']
+    for name, kwh, length, (lo, hi) in CHORES:
+        w = best_time(upcoming, length, lo, hi)
+        info = f"<div><b>{html.escape(name)}</b><small>{kwh:g} kWh over {length:g} h</small></div>"
+        if w is None:
+            rows.append(f'<div class="row">{info}<div class="rail">{lines}</div><div class="when">'
+                        '<b>Tomorrow</b><small>time not known yet</small></div></div>')
+            continue
+        cost = kwh * to_consumer_c_kwh(w["avg_price"]) / 100
+        saves = kwh * to_consumer_c_kwh(avg_today) / 100 - cost
+        money = f"{cost:.2f} €" + (f", saves {saves:.2f} €" if saves >= 0.005 else "")
+        tom_mark = " tomorrow" if day_word(w["start"]) == "tomorrow" else ""
+        width = left(w["end"]) - left(w["start"])
+        rows.append(
+            f'<div class="row">{info}<div class="rail">{lines}'
+            f'<i style="left:{left(w["start"]):.1f}%;width:{width:.1f}%"></i></div>'
+            f'<div class="when"><b>{span(w)}</b><small>{money}{tom_mark and "," + tom_mark}</small>'
+            "</div></div>")
+    st.markdown(f'<div class="plan">{"".join(rows)}</div>', unsafe_allow_html=True)
+    st.caption(("" if tomorrow_out else "Based on the prices published so far. ")
+               + "Savings compare with today's average price. Energy and VAT only: transfer fees "
+                 "and electricity tax are the same at any hour.")
+
+hist_prices = prices[(prices.index >= bounds(today - pd.Timedelta(days=30))[0])
+                     & (prices.index < bounds(today)[1])]
+with save_col:
+    st.header("What you could save", anchor=False)
+    amount = st.container()
+    move = st.slider("Power you can move, kWh per day", 1, 40, 10)
+    try:
+        sv = monthly_savings(hist_prices, move, hours)
+        amount.markdown(f'<div class="save">{sv["eur_per_month"]:.0f} €<small>a month</small></div>',
+                        unsafe_allow_html=True)
+        daily = sv["daily"]
+        fig = go.Figure(go.Bar(
+            x=pd.to_datetime(daily["day"]), y=daily["saving_eur"],
+            marker={"color": PAGE_LEVEL["cheap"], "cornerradius": 2},
+            hovertemplate="%{x|%a %d %b}<br><b>%{y:.2f} €</b><extra></extra>"))
+        style(fig, 190)
+        fig.update_layout(bargap=0.3, margin={"t": 10})
+        fig.update_xaxes(tickformat="%d %b", nticks=4)
+        fig.update_yaxes(ticksuffix=" € ", nticks=4)
+        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
+        st.caption(f"Saved per day over the last 30 days, by using it in each day's cheapest "
+                   f"{hours} hours instead of evenly over the day.")
+    except ValueError as e:
+        st.info(f"Not enough data for the calculator: {e}")
 
 
-with side:
-    # Next hours ladder — bar colour = diverging vs today's average (blue cheaper, red dearer).
-    lad = hourly_ladder(prices, now_utc, hours=12)
-    if not lad.empty:
-        ref = p_today.mean() if not p_today.empty else lad.mean()
-        lo, hi = float(lad.min()), float(lad.max())
-        in_best = set()
-        if best:
-            in_best = {t for t in lad.index
-                       if best["start"].tz_convert(TZ) <= t < best["end"].tz_convert(TZ)}
-        rows = []
-        for t, v in lad.items():
-            rel = (v - ref) / abs(ref) if ref else 0
-            col = T["mid"] if abs(rel) < 0.05 else (T["price"] if rel < 0 else T["down"])
-            width = 12 + 88 * ((v - lo) / (hi - lo) if hi > lo else 0.5)
-            mark = "◆ " if t in in_best else ""
-            rows.append(
-                f'<tr><td class="k">{mark}{t:%H:%M}</td>'
-                f'<td style="width:45%"><div class="bar" style="width:{width:.0f}%;'
-                f'background:{col}"></div></td><td class="r">{num(v)}</td></tr>')
-        st.markdown(f'<div class="panel"><h4>Next hours · avg {unit}</h4><table>{"".join(rows)}'
-                    f'</table><div class="legend-note">Bar: <b>blue</b> below today\'s average, <b>red</b>'
-                    f' above · ◆ best {hours} h window</div></div>', unsafe_allow_html=True)
+# ---------- background ----------
 
-    if st_today:   # one compact session table: today | tomorrow
-        st_tom = day_stats(p_tom) if tomorrow_out else {}
+st.header("Behind the numbers", anchor=False)
+tab_day, tab_fc, tab_acc, tab_tbl = st.tabs(
+    ["Typical day", f"Forecast for {forecast_day:%A}", "Forecast accuracy", "Price table"])
 
-        def v(stats, key, fmt=num):
-            return fmt(stats[key]) if stats else "–"
-
-        def at(stats, key):
-            return (f' <span class="dim">{hm(stats[key])}</span>'
-                    if stats else "")
-
-        head = (f'<tr><td></td><td class="r k">{today:%a %d}</td>'
-                f'<td class="r k">{tomorrow:%a %d}</td></tr>')
-        rows = [("Open", v(st_today, "open"), v(st_tom, "open")),
-                ("High", v(st_today, "high") + at(st_today, "high_at"),
-                 v(st_tom, "high") + at(st_tom, "high_at")),
-                ("Low", v(st_today, "low") + at(st_today, "low_at"),
-                 v(st_tom, "low") + at(st_tom, "low_at")),
-                ("Average", v(st_today, "avg"), v(st_tom, "avg")),
-                ("Range", v(st_today, "range"), v(st_tom, "range")),
-                ("Volatility σ", v(st_today, "std"), v(st_tom, "std")),
-                ("Neg. slots", str(st_today["negative_slots"]),
-                 str(st_tom["negative_slots"]) if st_tom else "–")]
-        body = "".join(f'<tr><td class="k">{html.escape(k)}</td><td class="r">{a}</td>'
-                       f'<td class="r">{b}</td></tr>' for k, a, b in rows)
-        note = "" if tomorrow_out else \
-            '<div class="legend-note">Tomorrow is published around 14:00.</div>'
-        st.markdown(f'<div class="panel"><h4>Session · {unit}</h4><table>{head}{body}</table>'
-                    f'{note}</div>', unsafe_allow_html=True)
-
-
-# ---------- analysis tabs ----------
-
-tab_fc, tab_acc, tab_heat, tab_save = st.tabs(["Forecast", "Model accuracy", "Heatmap", "Savings"])
+with tab_day:
+    typical = hourly_mean(hist_prices)
+    typical = typical.groupby(typical.index.hour).mean()
+    mean = float(typical.mean())
+    fig = go.Figure(go.Bar(
+        x=typical.index + 0.5, y=conv(typical), width=0.78, customdata=typical.index,
+        marker={"color": [PAGE_LEVEL[price_level(v, mean)] for v in typical], "cornerradius": 3},
+        hovertemplate="%{customdata}:00<br><b>%{y:.1f} " + unit + "</b><extra></extra>"))
+    fig.add_hline(y=conv(mean), line_width=1.5, line_dash="6px,4px", line_color=MUTED,
+                  layer="below")
+    style(fig, 280)
+    fig.update_xaxes(range=[0, 24], tickvals=[0, 6, 12, 18],
+                     ticktext=["00:00", "06:00", "12:00", "18:00"])
+    st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
+    st.caption(f"Average price for each hour of the day over the last 30 days, in {unit}. Dashed "
+               f"line: average of all hours, {num(mean)}.")
 
 with tab_fc:
-    if fw.empty:
-        st.info("No forecast for the next unpublished day yet — the daily run makes one after "
-                "prices are published (`python -m elec.pipeline`).")
+    if not has_forecast:
+        st.info("No forecast yet. The daily update makes one after prices are published.")
     else:
-        issued = fc_all.loc[(fc_all["model"] == MODEL)
-                            & (fc_all["target_ts_utc"] >= bounds(forecast_day)[0]), "issued_at"].max()
         wf = cheapest_window(fw[MODEL], hours)
-        k = st.columns(4)
-        k[0].metric(f"Forecast avg · {forecast_day:%a %d %b}", f"{num(fw[MODEL].mean())} {unit}")
-        k[1].metric("Forecast high", f"{num(fw[MODEL].max())} {unit}")
-        k[2].metric("Forecast low", f"{num(fw[MODEL].min())} {unit}")
-        k[3].metric(f"Likely cheapest {hours} h", f"{hm(wf['start'])}–{hm(wf['end'])}")
+        issued = fc_all.loc[(fc_all["model"] == MODEL)
+                            & (fc_all["target_ts_utc"] >= bounds(forecast_day)[0]),
+                            "issued_at"].max()
+        fx = fw.index.tz_convert(TZ)
         fig = go.Figure()
-        add_band(fig, fw)
-        fig.add_trace(go.Scatter(x=fw.index.tz_convert(TZ), y=conv(fw[MODEL]), name="Forecast",
-                                 line={"color": T["forecast"], "width": 2}, line_shape="hv",
-                                 hovertemplate="%{y:." + str(dec) + "f} " + unit + "<extra></extra>"))
-        fig.add_vrect(x0=wf["start"].tz_convert(TZ), x1=wf["end"].tz_convert(TZ),
-                      fillcolor=T["muted"], opacity=0.13, line_width=0, layer="below",
-                      annotation={"text": f"likely cheapest {hours} h",
-                                  "font": {"size": 11, "color": T["muted"]}},
-                      annotation_position="top left")
-        st.plotly_chart(style(fig, 320), width="stretch", theme="streamlit", config=CONFIG)
-        st.caption(f"Issued {issued.tz_convert(TZ):%a %d %b %H:%M}, before the day's auction "
-                   "result. The band is P10–P90 — it covered only ~57 % of real prices in the "
-                   "backtest, so treat it as indicative.")
+        if f"{MODEL}_p10" in fw and f"{MODEL}_p90" in fw:
+            fig.add_trace(go.Scatter(x=fx, y=conv(fw[f"{MODEL}_p90"]), line={"width": 0},
+                                     showlegend=False, hoverinfo="skip"))
+            fig.add_trace(go.Scatter(x=fx, y=conv(fw[f"{MODEL}_p10"]), line={"width": 0},
+                                     fill="tonexty", fillcolor=rgba(PAGE_LEVEL["cheap"], 0.15),
+                                     name="Likely range", hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=fx, y=conv(fw[MODEL]), name="Forecast",
+                                 line={"color": PAGE_LEVEL["cheap"], "width": 2},
+                                 hovertemplate="%{x|%H:%M}<br><b>%{y:.1f} " + unit
+                                               + "</b><extra></extra>"))
+        style(fig, 300, legend=True)
+        fig.update_xaxes(tickformat="%H:%M")
+        st.markdown(f"Around **{num(fw[MODEL].mean())} {unit}** on average, cheapest at "
+                    f"**{span(wf)}**.")
+        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
+        st.caption(f"Made {issued.tz_convert(TZ):%a %d %b, %H:%M}. Take the range loosely: in "
+                   "testing, only 57% of real prices landed inside it.")
 
 with tab_acc:
     s14, e14 = bounds(today - pd.Timedelta(days=14))[0], bounds(today)[1]
     hist = fc_all[(fc_all["target_ts_utc"] >= s14) & (fc_all["target_ts_utc"] < e14)]
-    if hist.empty:
+    if hist.empty or MODEL not in set(hist["model"]):
         st.info("No past forecasts yet — run `python -m elec.forecast.model backtest`.")
     else:
         wide = hist.pivot_table(index="target_ts_utc", columns="model", values="price_eur_mwh")
-        actual = prices.reindex(wide.index)
+        real = prices.reindex(wide.index)
 
-        def mae(col):
-            if col not in wide:
-                return np.nan
-            d = pd.concat([actual, wide[col]], axis=1).dropna()
-            return float((d.iloc[:, 0] - d.iloc[:, 1]).abs().mean())
+        def mae(col: str) -> float:
+            return float((real - wide[col]).abs().mean()) if col in wide else np.nan
 
-        m_model, m_week, m_day = mae(MODEL), mae("seasonal_naive"), mae("naive_1d")
-        k = st.columns(4)
-        k[0].metric("Model MAE · 14 days", f"{m_model:.1f} €/MWh")
-        k[1].metric("Baseline: yesterday", f"{m_day:.1f} €/MWh")
-        k[2].metric("Baseline: last week", f"{m_week:.1f} €/MWh")
-        best_base = np.nanmin([m_day, m_week])
-        k[3].metric("Model vs best baseline", f"{1 - m_model / best_base:.0%} lower error")
-
-        x = wide.index.tz_convert(TZ)
+        m_model = mae(MODEL)
+        baselines = {"yesterday's price": mae("naive_1d"),
+                     "last week's price": mae("seasonal_naive")}
+        baselines = {k: v for k, v in baselines.items() if np.isfinite(v)}
+        text = f"Off by **{num(m_model)} {unit}** on average over the last 14 days."
+        if baselines:
+            name, m_base = min(baselines.items(), key=lambda kv: kv[1])
+            text += f" Simply repeating {name} would have been off by {num(m_base)}."
+        st.markdown(text)
+        hx = wide.index.tz_convert(TZ)
         fig = go.Figure()
-        fig.add_trace(go.Scatter(x=x, y=conv(actual), name="Actual",
-                                 line={"color": T["price"], "width": 1.5}, line_shape="hv"))
-        fig.add_trace(go.Scatter(x=x, y=conv(wide[MODEL]), name="Model forecast",
-                                 line={"color": T["forecast"], "width": 1.5}, line_shape="hv"))
-        st.plotly_chart(style(fig, 320), width="stretch", theme="streamlit", config=CONFIG)
-
-        err = (pd.concat([actual.rename("a"), wide], axis=1).dropna(subset=["a", MODEL]))
-        err.index = err.index.tz_convert(TZ)
-        daily = pd.DataFrame({
-            "Model": (err[MODEL] - err["a"]).abs().groupby(err.index.date).mean(),
-            "Baseline: yesterday": (err["naive_1d"] - err["a"]).abs().groupby(err.index.date).mean()
-            if "naive_1d" in err else np.nan})
-        fig = go.Figure()
-        fig.add_trace(go.Bar(x=daily.index, y=daily["Baseline: yesterday"], name="Baseline: yesterday",
-                             marker={"color": T["muted"], "cornerradius": 4},
-                             hovertemplate="%{y:.1f} €/MWh<extra>baseline</extra>"))
-        fig.add_trace(go.Bar(x=daily.index, y=daily["Model"], name="Model",
-                             marker={"color": T["forecast"], "cornerradius": 4},
-                             hovertemplate="%{y:.1f} €/MWh<extra>model</extra>"))
-        style(fig, 240)
-        fig.update_layout(barmode="group", bargap=0.45, bargroupgap=0.12)
-        fig.update_yaxes(title={"text": "daily MAE €/MWh", "font": {"color": T["muted"], "size": 11}})
+        for series, name, color in ((real, "Real price", PAGE_LEVEL["cheap"]),
+                                    (wide[MODEL], "Forecast", PAGE_LEVEL["pricey"])):
+            fig.add_trace(go.Scatter(x=hx, y=conv(series), name=name,
+                                     line={"color": color, "width": 2},
+                                     hovertemplate="%{y:.1f} " + unit))
+        style(fig, 300, legend=True)
+        fig.update_layout(hovermode="x unified")
         st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
-        st.caption("MAE = average size of the miss per 15-min slot (wholesale €/MWh). Forecasts "
-                   "are issued at 09:00 UTC the day before, before prices are published — "
-                   "walk-forward, no peeking.")
+        st.caption("Each forecast was made before that day's prices were published.")
 
-with tab_heat:
-    h = prices[(prices.index >= bounds(today - pd.Timedelta(days=29))[0])
-               & (prices.index < bounds(last_day)[1])]
-    if h.empty:
-        st.info("Not enough data for the heatmap.")
-    else:
-        hourly = to_ohlc(h, "1h")["mean"]
-        mat = pd.DataFrame({"day": hourly.index.date, "hour": hourly.index.hour,
-                            "v": conv(hourly.to_numpy())}).pivot_table(
-            index="day", columns="hour", values="v", aggfunc="mean")
-        zmin, zmax = np.nanpercentile(mat.values, [2, 98])
-        fig = go.Figure(go.Heatmap(
-            z=mat.values, x=[f"{c:02d}" for c in mat.columns], y=[f"{d:%a %d %b}" for d in mat.index],
-            colorscale=[[i / (len(SEQ) - 1), c] for i, c in enumerate(SEQ)],
-            zmin=zmin, zmax=zmax, xgap=1, ygap=1,
-            colorbar={"title": {"text": unit, "font": {"color": T["muted"]}},
-                      "tickfont": {"color": T["muted"]}, "thickness": 10, "outlinewidth": 0},
-            hovertemplate="%{y} %{x}:00 · %{z:." + str(dec) + "f} " + unit + "<extra></extra>"))
-        style(fig, 640, legend=False)
-        fig.update_layout(hovermode="closest", margin={"l": 84, "r": 8, "t": 8, "b": 48})
-        fig.update_xaxes(showspikes=False, title={"text": "hour of day (Helsinki)",
-                                                  "font": {"color": T["muted"], "size": 11}})
-        fig.update_xaxes(type="category", tickfont={"color": T["muted"]}, showticklabels=True)
-        fig.update_yaxes(showspikes=False, autorange="reversed", side="left", showgrid=False,
-                         type="category", tickfont={"color": T["muted"]}, ticks="")
-        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
-        st.caption("Hourly average price, last 30 days. Read the colour against the scale on "
-                   "the right (clipped at the 2nd–98th percentile so spikes don't wash it out).")
+with tab_tbl:
+    view = prices[prices.index >= bounds(today)[0]]
+    st.dataframe(pd.DataFrame({
+        "Time": view.index.tz_convert(TZ).strftime("%a %d %b %H:%M"),
+        f"Price ({unit})": conv(view).round(2).to_numpy()}),
+        hide_index=True, width="stretch", height=340)
 
-with tab_save:
-    cc = st.columns(2)
-    kwh = cc[0].slider("Flexible load per day (kWh)", 1, 40, 10,
-                       help="EV charging ≈ 10 kWh/day, sauna ≈ 6–8 kWh, laundry + dishwasher ≈ 2–3 kWh")
-    period = cc[1].segmented_control("Based on the last", [7, 14, 30], default=30,
-                                     format_func=lambda dd: f"{dd} days") or 30
-    hist_prices = prices[(prices.index >= bounds(today - pd.Timedelta(days=period))[0])
-                         & (prices.index < bounds(today)[1])]
-    try:
-        sv = monthly_savings(hist_prices, kwh, hours)
-        k = st.columns(3)
-        k[0].metric("Saving per month", f"{sv['eur_per_month']:.2f} €")
-        k[1].metric("Per day", f"{sv['eur_per_day']:.2f} €")
-        k[2].metric(f"Cheapest {hours} h vs day average",
-                    f"{to_consumer_c_kwh(sv['avg_best_window_eur_mwh']):.2f} c/kWh",
-                    f"{to_consumer_c_kwh(sv['avg_best_window_eur_mwh'] - sv['avg_price_eur_mwh']):.2f}"
-                    " c/kWh", delta_color="inverse")
-        dd = sv["daily"]
-        fig = go.Figure(go.Bar(x=pd.to_datetime(dd["day"]), y=dd["saving_eur"], name="€ saved",
-                               marker={"color": T["price"], "cornerradius": 4},
-                               hovertemplate="%{x|%a %d %b}: %{y:.2f} €<extra></extra>"))
-        style(fig, 240, legend=False)
-        fig.update_layout(bargap=0.45)
-        fig.update_yaxes(title={"text": "€ saved per day", "font": {"color": T["muted"], "size": 11}})
-        st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
-        st.caption(f"Running {kwh} kWh/day in each day's cheapest {hours} h window instead of at "
-                   "the day-average price. Includes VAT; transfer fees and electricity tax are per "
-                   "kWh, so they don't change when you shift load.")
-    except ValueError as e:
-        st.info(f"Not enough data for the calculator: {e}")
-
-st.divider()
-st.caption("Sources: day-ahead prices ENTSO-E Transparency Platform (fallback sahkotin.fi / "
-           "porssisahko.net), weather FMI open data, grid data Fingrid. Wholesale prices exclude "
-           "retailer margin, transfer and tax. Code: fi-electricity-price.")
+st.caption("c/kWh includes 25.5% VAT, €/MWh is the wholesale price without VAT. Your retailer's "
+           "margin, transfer fees and electricity tax are not included. Prices: ENTSO-E, with "
+           "sahkotin.fi and porssisahko.net as backup. Weather: FMI.")
