@@ -1,122 +1,130 @@
-# fi-electricity-price
+# Finnish electricity price forecast
 
-> Finnish electricity spot price pipeline + next-day forecast dashboard, with an MCP server so AI agents can query the data.
+Finnish households on spot-price contracts pay a different price every 15 minutes, and tomorrow's
+prices are only published in the early afternoon. This project collects the market data every day,
+forecasts prices before they are published, and tells you when to charge the car or heat the sauna.
 
-**Status:** 🔨 building — live, updated daily  ·  **Started:** 2026-11-30  ·  **Live demo:** [fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app](https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app)
+**[Open the live dashboard](https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app)** · built by one
+person, running daily on free tiers
 
-![Dashboard](docs/img/dashboard.png)
-
-## Problem
-Finnish households on spot-price contracts pay a different price every 15 minutes. Most people don't know when tomorrow's cheap hours are or how much they'd save by shifting usage (sauna, EV charging, laundry).
-
-## Questions it answers
-- What are the **cheapest 3 hours tomorrow**?
-- How good is my forecast vs. a naive baseline?
-- How much could a typical household **save per month** by shifting flexible load?
-- (via MCP) "Hey agent, when should I charge my car tonight?"
+![Dashboard showing the current price, the cheapest hours and a schedule for household appliances](docs/img/dashboard.png)
 
 ## Results
 
-Walk-forward backtest on ENTSO-E prices, **70 days** (8 Oct – 16 Dec 2026), forecasts issued at 09:00 UTC the day
-before — i.e. *before* the day-ahead auction result is known. Retrained weekly, no shuffling.
+- **The forecast error is 47 % lower** than the best simple baseline (repeating yesterday's prices).
+- **Picking the cheapest 3 hours from the forecast** costs only 3.4 €/MWh (about 0.4 c/kWh) more than
+  picking them with perfect knowledge.
+- **Moving 10 kWh a day**, roughly one EV charge, to each day's cheapest 3 hours would have saved about
+  **16 € a month** (17 Nov – 16 Dec 2026, incl. VAT).
 
-| Model | MAE (€/MWh) | RMSE | 3 h window regret¹ |
+| Model | MAE (€/MWh) | RMSE | Extra cost of its cheapest 3 h (€/MWh) |
 |---|---:|---:|---:|
-| **hgb_v2** (HistGradientBoosting + weather forecasts) | **30.8** | **57.1** | **3.4** |
-| hgb_v1 (same model, past weather only) | 42.8 | 70.0 | 10.2 |
-| Baseline: same slot yesterday | 58.3 | 92.5 | 15.5 |
-| Baseline: same slot last week (seasonal-naive) | 69.8 | 102.9 | 14.9 |
+| **Gradient boosting + weather forecasts** (`hgb_v2`) | **30.8** | **57.1** | **3.4** |
+| Gradient boosting, past weather only (`hgb_v1`) | 42.8 | 70.0 | 10.2 |
+| Baseline: same time yesterday | 58.3 | 92.5 | 15.5 |
+| Baseline: same time last week | 69.8 | 102.9 | 14.9 |
 
-→ **47 % lower MAE than the best naive baseline**, 56 % lower than seasonal-naive. Adding archived
-ECMWF wind and temperature forecasts cut the error by 28 %.
+Walk-forward backtest over 70 days (8 Oct – 16 Dec 2026), retrained weekly, each forecast issued at
+09:00 UTC the day before, when the official prices are not known yet.
 
-The daily job usually forecasts earlier than this test, about 35 hours before the target day starts.
-Tested that way, MAE is 31.5 (46 % better than the best baseline) and window regret is 5.5.
+### How I kept the numbers honest
 
-¹ *Window regret*: if you pick the cheapest 3 h window from the forecast, how much more you pay
-(€/MWh) than if you'd known the real prices. That's the number a household actually feels.
+- **No data from the future.** The model only uses weather forecasts that were already online when the price
+  forecast is made, so they are 2–3 days old. Tests fail if a feature can see anything later.
+- **Features were chosen on January–October 2026**, before the 70-day test period.
+- **Tested the way it really runs.** The daily job forecasts about 35 hours ahead, earlier than the
+  table assumes. At that timing the MAE is 31.5, still 46 % better than the best baseline.
 
-Honest caveats:
-- The P10–P90 band covers **79 %** of actual prices (target 80 %) after conformal calibration on the last 56 days;
-  uncalibrated it was 56 %. It is weaker in volatile months: 86 % in October, about 75 % in November–December.
-- Autumn 2026 prices were very volatile (0 → 400 €/MWh spikes) and spikes are still underestimated: in slots
-  above 200 €/MWh the real average was 274, the forecast said 119.
-- No peeking at the weather either: the model only uses forecasts that were already online when the price
-  forecast is issued (2 or 3 days old, enforced by tests). Features were chosen on January–October 2026,
-  before the 70-day test period.
-- Fingrid consumption / wind *actuals* (as of the issue time) were tried as features and made MAE worse
-  (45.3 vs 42.8), so they're stored but not used. Fingrid's own day-ahead forecasts are still untested.
+### Known limits
 
-**Savings:** running 10 kWh/day (≈ EV charging) in each day's cheapest 3 h window instead of at the
-day-average price saved **≈ 15 €/month** (incl. VAT) over the last 30 days. Transfer fees and
-electricity tax are per kWh, so they don't change when you only *move* consumption.
+- **Price spikes are underestimated.** In slots above 200 €/MWh, the real average was 274 and the forecast 119.
+- **The P10–P90 range covers 79 % of real prices** (target 80 %), after conformal calibration raised it from
+  56 %. It covers less in volatile months: 86 % in October, about 75 % in November and December.
+- **Savings are the energy part of the bill only.** Transfer fees and electricity tax are charged per kWh, so
+  they don't change when you move consumption.
 
-## Architecture
-```
-ENTSO-E / sahkotin.fi / porssisahko ─┐
-Fingrid (load, wind; needs key)      ├─► elec.pipeline (daily, GitHub Actions cron) ─► PostgreSQL
-FMI (temperature, wind)              ─┤                                               │
-Open-Meteo (ECMWF forecasts)         ─┘                                               │
-                                     ┌────────────────────────────────────────────────┤
-                                     ▼                  ▼                             ▼
-                              forecast/ (baseline   analysis/ (cheapest         mcp_server/
-                              → HistGB + P10/P90)   window, savings)            (AI agent tools)
-                                     └────────► dashboard/ (Streamlit)
+## How it works
+
+```mermaid
+flowchart LR
+    A[ENTSO-E<br>spot prices] --> P
+    B[FMI<br>measured weather] --> P
+    C[Open-Meteo<br>ECMWF forecasts] --> P
+    D[Fingrid<br>load and wind] --> P
+    P[Daily pipeline<br>GitHub Actions] --> DB[(PostgreSQL<br>Neon)]
+    DB --> F[Forecast<br>scikit-learn]
+    F --> DB
+    DB --> W[Dashboard<br>Streamlit]
+    DB --> M[MCP server<br>for AI agents]
 ```
 
-Price sources, by priority — a lower one never overwrites a higher one:
-`entsoe` (needs key, source of truth) > `sahkotin` (keyless, history) > `porssisahko` (keyless, last 2 days, fallback).
+- **Pipeline:** each source is a separate step. If one fails, the others still run and the job turns red.
+  Re-running is always safe.
+- **Prices:** ENTSO-E is the source of truth. If it is down, sahkotin.fi and then porssisahko.net fill in, and
+  a backup source never overwrites a better one.
+- **Time:** everything is stored in UTC and shown in Finnish time. Days with 23 or 25 hours are handled and tested.
+- **Fingrid data** is collected but not used by the model: yesterday's load and wind made the forecast worse.
 
-## Stack
-- **Python 3.12+**, pandas, SQLAlchemy, psycopg
-- **PostgreSQL 16** (Docker locally; hosted free tier e.g. Neon/Supabase for the live version)
-- **Forecast:** seasonal-naive baseline → scikit-learn HistGradientBoosting (MAE + quantile loss)
-- **Dashboard:** Streamlit + Plotly
-- **MCP:** official `mcp` Python SDK (2.x)
-- **Quality:** pytest (60 tests, incl. a feature-leakage test and a full dashboard run), ruff, GitHub Actions CI, Docker
-- **Dev tools:** Docker Compose, GitHub Actions, Claude Code (AI coding assistant) — design decisions and their reasons are logged in [docs/notes.md](docs/notes.md)
+## What I learned
 
-## How to run
-No API keys needed — without an ENTSO-E token prices come from sahkotin.fi (same values), and without a
-Fingrid key the grid step is skipped.
-```bash
-cp .env.example .env                       # optional: ENTSOE_API_KEY, FINGRID_API_KEY
-docker compose up -d db                    # Postgres 16, schema loaded on first start
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,ml,dashboard,mcp]"
-pytest                                     # tests (no network, no DB)
+- **Better data beat a better model.** Adding weather forecasts cut the error by 28 % with the same algorithm.
+- **A strong baseline matters.** Against last week's prices the improvement looks like 56 %; against the
+  stronger baseline, yesterday's prices, it is 47 %. I report the second.
+- **A model's own uncertainty can't be trusted blindly.** Its "80 %" range held only 56 % of real prices until
+  it was calibrated on held-out weeks.
 
-python -m elec.pipeline --backfill 2025-01-01     # ~2 years of prices + weather, then a forecast
-python -m elec.forecast.model backtest --days 70  # walk-forward evaluation (~1.5 min)
-streamlit run dashboard/app.py                    # http://localhost:8501
-```
-Daily afterwards: `python -m elec.pipeline` (that's what `.github/workflows/ingest.yml` runs at 12:30 UTC, with a backup run at 15:17 because GitHub can start scheduled jobs late).
+More decisions and their reasons are logged in [docs/notes.md](docs/notes.md).
 
-### MCP server (Claude Desktop / Claude Code / any MCP client)
+## Ask it from an AI assistant
+
+The MCP server lets Claude or another MCP client query the data, for example "When should I charge my car
+tonight?". It has four read-only tools: `get_prices`, `cheapest_hours`, `get_forecast` and `estimate_savings`.
+
 ```json
 {"mcpServers": {"fi-electricity": {
   "command": "/absolute/path/to/fi-electricity-price/.venv/bin/python",
   "args": ["-m", "elec.mcp_server.server"],
   "env": {"DATABASE_URL": "postgresql://elec:elec@localhost:5432/elec"}}}}
 ```
-Tools (all read-only): `get_prices(day)`, `cheapest_hours(day, hours=3, contiguous=True)`,
-`get_forecast(day)`, `estimate_savings(kwh_per_day, hours=3, days=30)`. `day` accepts
-`YYYY-MM-DD`, `today`, `tomorrow`.
 
-## Structure
-```
-src/elec/ingest/      prices (entsoe, sahkotin, porssisahko), weather (FMI), weather_forecast (Open-Meteo), grid (Fingrid), http retry
-src/elec/db/          schema.sql, conn, queries (shared read helpers)
-src/elec/forecast/    baseline.py, model.py (features, HistGB, walk-forward backtest)
-src/elec/analysis/    cheapest window / slots, best time per chore, cheap/pricey levels, savings
-src/elec/mcp_server/  MCP tools over the data
-src/elec/pipeline.py  daily run: ingest all → forecast; non-zero exit if any step fails
-dashboard/            Streamlit app
-tests/                pytest + recorded fixtures
-.github/workflows/    ci.yml (lint + tests + docker build), ingest.yml (daily cron)
-docs/                 SPEC, plan, notes, decisions
+## Run it yourself
+
+You need Python 3.12 and Docker. No API keys are required: without them, prices come from sahkotin.fi and the
+Fingrid step is skipped.
+
+```bash
+cp .env.example .env
+docker compose up -d db
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,ml,dashboard,mcp]"
+
+python -m elec.pipeline --backfill 2025-01-01     # load history, then make a forecast
+streamlit run dashboard/app.py                    # http://localhost:8501
+
+pytest                                            # 60 tests, no network or database needed
+python -m elec.forecast.model backtest --days 70  # reproduce the evaluation (about 4 minutes)
 ```
 
-## CV bullet
-_Draft — update when live:_
-- Built an end-to-end Finnish electricity price pipeline (ENTSO-E spot prices + FMI and ECMWF weather → PostgreSQL, daily scheduled ingest) and a next-day 15-min price forecast that beats the best naive baseline by 47 % MAE in a 70-day walk-forward backtest; exposed the data to AI agents via an MCP server; tested (incl. leakage tests) and deployed with pytest, Docker and GitHub Actions.
+After that, `python -m elec.pipeline` is the daily run. On GitHub it is scheduled at 12:30 UTC, with a backup
+at 15:17 because scheduled jobs can start late.
+
+## Stack and structure
+
+Python, pandas, SQLAlchemy, PostgreSQL, scikit-learn, Streamlit, Plotly, MCP Python SDK, pytest, ruff, Docker and
+GitHub Actions. I used Claude Code as an AI coding assistant.
+
+| Folder | Contents |
+|---|---|
+| `src/elec/ingest/` | One module per data source, with retries and validation |
+| `src/elec/forecast/` | Baselines, features, model, calibration and backtest |
+| `src/elec/analysis/` | Cheapest windows, price levels and savings |
+| `src/elec/mcp_server/` | Tools for AI agents |
+| `src/elec/db/` | Schema and shared queries |
+| `dashboard/` | Streamlit app |
+| `docs/` | [Specification](docs/SPEC.md), [plan](docs/plan.md) and [decision log](docs/notes.md) |
+
+## Data sources
+
+[ENTSO-E Transparency Platform](https://transparency.entsoe.eu/), [FMI open data](https://en.ilmatieteenlaitos.fi/open-data),
+[Open-Meteo](https://open-meteo.com/) (CC BY 4.0, non-commercial use), [Fingrid open data](https://data.fingrid.fi/),
+[sahkotin.fi](https://sahkotin.fi/) and [porssisahko.net](https://porssisahko.net/).

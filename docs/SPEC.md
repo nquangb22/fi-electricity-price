@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Version** | 0.1 (draft) |
-| **Date** | 2026-12-13 |
+| **Version** | 0.2 |
+| **Date** | 2026-12-16 |
 | **Owner** | Quang |
-| **Status** | Runs end-to-end locally on real data (prices, weather, forecast, dashboard, MCP); not yet deployed |
+| **Status** | Live: daily pipeline on GitHub Actions and Neon, public dashboard on Streamlit Community Cloud, MCP server over stdio |
 | **Related** | [`plan.md`](plan.md) (timeline) · [`notes.md`](notes.md) (log, decisions) · [`../README.md`](../README.md) |
 
 ---

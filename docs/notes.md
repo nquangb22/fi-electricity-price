@@ -13,6 +13,7 @@
 - 2026-12-16: dashboard redesigned for households, replacing the trading terminal: navy band with a plain-language headline ("Electricity is cheap until 07:00"), key figures and hourly bars (mint cheap / slate average / coral expensive, vs today's average); below it a schedule for car, sauna, laundry and dishwasher, savings per month, and tabs for typical day, forecast, accuracy and price table. Hanken Grotesk, light/dark themes in `.streamlit/config.toml`. Candles, session stats, heatmap and the wind/load panel removed. New `tests/test_dashboard.py` runs the whole page on fake data. 48 tests
 - 2026-12-16: weather *forecasts* as features (`hgb_v2`): ECMWF wind at 100 m + temperature from Open-Meteo's Previous Runs archive, 7 points, 310k rows (39 MB) since 2025-01-01. 70-day backtest: MAE 42.8 → 30.8, 3 h window regret 10.2 → 3.4. Issued 35.5 h ahead, like the daily 12:30 UTC run: 43.3 → 31.5. Archive checked first: error vs FMI measurements grows with lead time, so it holds real old forecasts. 57 tests
 - 2026-12-16: P10–P90 band calibrated (conformal, last 56 days held out, margins scale with price level): coverage 56 % → 79 % in the 70-day test (78 % at the daily run's timing), average width 41 → 71 €/MWh, point forecast unchanged. 60 tests
+- 2026-12-16: README rewritten for recruiters (results first, limits, lessons learned); MCP checked with a real stdio client; live dashboard loads without login; theme file added to the Docker image
 
 ## Decisions
 | Date | Decision | Why |
