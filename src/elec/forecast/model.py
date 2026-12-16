@@ -34,6 +34,8 @@ ISSUE_OFFSET = pd.Timedelta(hours=15)       # before 00:00 UTC of the target day
 WEATHER_DELAY = pd.Timedelta(hours=8)
 WEATHER_LEADS = (2, 3)                      # days, as stored by ingest/weather_forecast.py
 QUANTILES = {"p10": 0.1, "p90": 0.9}
+CALIBRATION_DAYS = 56                       # held back to measure how far the P10–P90 band misses
+MIN_FIT_DAYS = 90                           # no calibration if less history than this would remain
 # Fingrid *actuals* (load, wind) as of the issue time made the 70-day backtest worse
 # (MAE 45.3 vs 43.0 without them, 2026-12-15): they say little about tomorrow. Kept in the DB;
 # the useful signal should be Fingrid's day-ahead *forecasts* — see docs/notes.md.
@@ -172,6 +174,30 @@ def build_features(prices: pd.Series, targets: pd.DatetimeIndex,
 
 # ---------- model ----------
 
+def _band_scale(point: pd.Series) -> pd.Series:
+    """Misses grow with the price level; +20 keeps the band open when prices are near zero."""
+    return point.abs() + 20
+
+
+def band_margins(pred: pd.DataFrame, actual: pd.Series) -> dict:
+    """Conformal calibration: how far P10 and P90 must move (relative to the price level) so that
+    each side would have missed only 10 % of these held-out prices. Negative = band too wide."""
+    scale = _band_scale(pred["point"])
+    return {"p10": float(np.quantile((pred["p10"] - actual) / scale, 0.9)),
+            "p90": float(np.quantile((actual - pred["p90"]) / scale, 0.9))}
+
+
+def fit_calibrated(X: pd.DataFrame, y: pd.Series) -> dict:
+    """`fit` on everything, plus band margins measured by a second fit that has not seen the last
+    CALIBRATION_DAYS. Quantile models alone are overconfident: they only know past price levels."""
+    models = fit(X, y)
+    day, _ = _local_day_slot(X.index)
+    held = day >= day.max() - pd.Timedelta(days=CALIBRATION_DAYS - 1)
+    if day[~held].nunique() >= MIN_FIT_DAYS:
+        models["margins"] = band_margins(predict(fit(X[~held], y[~held]), X[held]), y[held])
+    return models
+
+
 def fit(X: pd.DataFrame, y: pd.Series) -> dict:
     """Median-ish point model (MAE loss) + P10/P90 quantile models."""
     common = {"max_iter": 400, "learning_rate": 0.05, "max_leaf_nodes": 31,
@@ -188,6 +214,10 @@ def fit(X: pd.DataFrame, y: pd.Series) -> dict:
 def predict(models: dict, X: pd.DataFrame) -> pd.DataFrame:
     X = X.reindex(columns=models["columns"])
     out = pd.DataFrame({k: models[k].predict(X) for k in ("point", *QUANTILES)}, index=X.index)
+    if "margins" in models:
+        scale = _band_scale(out["point"])
+        out["p10"] -= models["margins"]["p10"] * scale
+        out["p90"] += models["margins"]["p90"] * scale
     out["p10"] = np.minimum(out["p10"], out["point"])
     out["p90"] = np.maximum(out["p90"], out["point"])
     return out
@@ -221,7 +251,7 @@ def backtest(prices: pd.Series, weather=None, grid=None, weather_fc=None, test_d
     for i in range(0, len(test), retrain_every):
         block = test[i:i + retrain_every]
         X_train, y_train = _training_set(prices, weather, grid, weather_fc, block[0], offset)
-        models = fit(X_train, y_train)
+        models = fit_calibrated(X_train, y_train)
         for day in block:
             idx = target_index(day)
             visible = prices[prices.index < idx[0]]          # target day's prices hidden
@@ -323,7 +353,7 @@ def predict_next(day=None, dry_run: bool = False) -> pd.DataFrame:
     if missing:       # the model copes with gaps, but say so: accuracy drops without the weather
         print(f"WARNING: {missing:.0%} of the weather forecast for {target:%Y-%m-%d} is missing",
               file=sys.stderr)
-    pred = predict(fit(X_train, y_train), X)
+    pred = predict(fit_calibrated(X_train, y_train), X)
     pred["seasonal_naive"] = seasonal_naive(visible, idx).to_numpy()
     pred["naive_1d"] = seasonal_naive(visible, idx, lag="1D").to_numpy()
     print(f"forecast {target:%Y-%m-%d}: {len(pred)} slots, mean {pred['point'].mean():.1f} "

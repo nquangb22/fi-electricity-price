@@ -12,6 +12,7 @@
 - 2026-12-16: first scheduled run was green but started at 06:01 UTC instead of 12:30, so it missed the next day's prices → added a backup run at 15:17 UTC
 - 2026-12-16: dashboard redesigned for households, replacing the trading terminal: navy band with a plain-language headline ("Electricity is cheap until 07:00"), key figures and hourly bars (mint cheap / slate average / coral expensive, vs today's average); below it a schedule for car, sauna, laundry and dishwasher, savings per month, and tabs for typical day, forecast, accuracy and price table. Hanken Grotesk, light/dark themes in `.streamlit/config.toml`. Candles, session stats, heatmap and the wind/load panel removed. New `tests/test_dashboard.py` runs the whole page on fake data. 48 tests
 - 2026-12-16: weather *forecasts* as features (`hgb_v2`): ECMWF wind at 100 m + temperature from Open-Meteo's Previous Runs archive, 7 points, 310k rows (39 MB) since 2025-01-01. 70-day backtest: MAE 42.8 → 30.8, 3 h window regret 10.2 → 3.4. Issued 35.5 h ahead, like the daily 12:30 UTC run: 43.3 → 31.5. Archive checked first: error vs FMI measurements grows with lead time, so it holds real old forecasts. 57 tests
+- 2026-12-16: P10–P90 band calibrated (conformal, last 56 days held out, margins scale with price level): coverage 56 % → 79 % in the 70-day test (78 % at the daily run's timing), average width 41 → 71 €/MWh, point forecast unchanged. 60 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -34,11 +35,12 @@
 | 2026-12-16 | Choose features on Jan–Oct 2026, run the 70-day test once | Picking features on the test period would flatter the result |
 | 2026-12-16 | Train with the same issue offset as the live forecast | The daily run issues ~35 h ahead, not 15 h: it must not train on fresher weather than it will have |
 | 2026-12-16 | New model version instead of overwriting `hgb_v1`; name lives in `queries.FORECAST_MODEL` | Old forecasts stay comparable; dashboard, MCP and model can't disagree |
+| 2026-12-16 | Calibrate with a 56-day hold-out, margins relative to price level | Best interval score of 12 variants on Jan–Oct 2026 (79 % coverage there); 28 days reacted too much to single weeks. Costs a second fit per run |
 
 ## Open questions
 - ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
 - ~~Hosted Postgres: Neon vs Supabase free tier?~~ Neon (plain Postgres, no pausing of idle projects)
-- P10–P90 band only covers 56 % in backtest → calibrate (conformal on recent residuals)?
+- ~~P10–P90 band only covers 56 % in backtest~~ calibrated: 79 % (2026-12-16). Still misses more above than below (14 % vs 7 %): price spikes
 - ~~Weather *forecasts* as features~~ done: −28 % MAE (2026-12-16)
 - Open-Meteo free tier is non-commercial only: fine for this project, not if it ever makes money
 

@@ -37,7 +37,8 @@ Tested that way, MAE is 31.5 (46 % better than the best baseline) and window reg
 (€/MWh) than if you'd known the real prices. That's the number a household actually feels.
 
 Honest caveats:
-- The P10–P90 band covers only **56 %** of actual prices (should be ~80 %) — intervals are too narrow, treat them as indicative.
+- The P10–P90 band covers **79 %** of actual prices (target 80 %) after conformal calibration on the last 56 days;
+  uncalibrated it was 56 %. It is weaker in volatile months: 86 % in October, about 75 % in November–December.
 - Autumn 2026 prices were very volatile (0 → 400 €/MWh spikes) and spikes are still underestimated: in slots
   above 200 €/MWh the real average was 274, the forecast said 119.
 - No peeking at the weather either: the model only uses forecasts that were already online when the price
@@ -72,7 +73,7 @@ Price sources, by priority — a lower one never overwrites a higher one:
 - **Forecast:** seasonal-naive baseline → scikit-learn HistGradientBoosting (MAE + quantile loss)
 - **Dashboard:** Streamlit + Plotly
 - **MCP:** official `mcp` Python SDK (2.x)
-- **Quality:** pytest (57 tests, incl. a feature-leakage test and a full dashboard run), ruff, GitHub Actions CI, Docker
+- **Quality:** pytest (60 tests, incl. a feature-leakage test and a full dashboard run), ruff, GitHub Actions CI, Docker
 - **Dev tools:** Docker Compose, GitHub Actions, Claude Code (AI coding assistant) — design decisions and their reasons are logged in [docs/notes.md](docs/notes.md)
 
 ## How to run

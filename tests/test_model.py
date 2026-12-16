@@ -108,3 +108,37 @@ def test_backtest_is_walk_forward_and_beats_noise():
     assert m.loc[model.MODEL, "MAE"] < 15                       # noise sd is 5
     rows = model.to_rows(bt, None)
     assert set(rows["model"]) >= {model.MODEL, f"{model.MODEL}_p10", f"{model.MODEL}_p90", "seasonal_naive"}
+
+
+def test_band_margins_bring_coverage_to_80_percent():
+    rng = np.random.default_rng(1)
+    point = pd.Series(rng.uniform(0, 200, 20_000))
+    actual = point + rng.normal(0, 0.3, len(point)) * (point + 20)
+    narrow = pd.DataFrame({"point": point, "p10": point - 5, "p90": point + 5})
+    m = model.band_margins(narrow, actual)
+    scale = model._band_scale(point)
+    inside = actual.between(narrow["p10"] - m["p10"] * scale, narrow["p90"] + m["p90"] * scale)
+    assert inside.mean() == pytest.approx(0.8, abs=0.01)
+    wide = pd.DataFrame({"point": point, "p10": point - 900, "p90": point + 900})
+    assert max(model.band_margins(wide, actual).values()) < 0     # too wide gets narrower
+
+
+def test_calibration_uses_only_held_out_days_and_keeps_the_point_forecast(monkeypatch):
+    monkeypatch.setattr(model, "CALIBRATION_DAYS", 7)
+    monkeypatch.setattr(model, "MIN_FIT_DAYS", 10)
+    prices = _prices(days=30)
+    X, y = model._training_set(prices, None, None, None, "2026-10-28")
+    fitted_until = []
+    real_fit = model.fit
+    monkeypatch.setattr(model, "fit", lambda X, y: fitted_until.append(X.index[-1]) or real_fit(X, y))
+    cal = model.fit_calibrated(X, y)
+    assert fitted_until[0] - fitted_until[1] == pd.Timedelta(days=7, hours=1)   # 25 Oct has 25 h
+    plain = {k: v for k, v in cal.items() if k != "margins"}
+    a, b = model.predict(cal, X), model.predict(plain, X)
+    pd.testing.assert_series_equal(a["point"], b["point"])
+    assert (a["p10"] <= a["point"]).all() and (a["point"] <= a["p90"]).all()
+
+
+def test_short_history_skips_calibration():
+    X, y = model._training_set(_prices(days=30), None, None, None, "2026-10-28")
+    assert "margins" not in model.fit_calibrated(X, y)

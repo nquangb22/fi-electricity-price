@@ -495,8 +495,8 @@ with tab_fc:
         st.markdown(f"Around **{num(fw[MODEL].mean())} {unit}** on average, cheapest at "
                     f"**{span(wf)}**.")
         st.plotly_chart(fig, width="stretch", theme="streamlit", config=CONFIG)
-        st.caption(f"Made {issued.tz_convert(TZ):%a %d %b, %H:%M}. Take the range loosely: in "
-                   "testing, only 56% of real prices landed inside it.")
+        st.caption(f"Made {issued.tz_convert(TZ):%a %d %b, %H:%M}. In testing, 78% of real "
+                   "prices landed inside the likely range.")
 
 with tab_acc:
     s14, e14 = bounds(today - pd.Timedelta(days=14))[0], bounds(today)[1]
