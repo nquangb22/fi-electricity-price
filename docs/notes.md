@@ -54,5 +54,6 @@
 - [x] Hosted Postgres (Neon), filled (2026-12-15)
 - [x] GitHub secrets `DATABASE_URL`, `ENTSOE_API_KEY`, `FINGRID_API_KEY` → first cron run (2026-12-16)
 - [ ] 3 green cron days in a row (M2)
-- [x] Dashboard deployed to Streamlit Community Cloud → https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app (2026-12-15; private like the repo for now)
+- [x] GitHub's own schedule ran up to 9 h late → cron-job.org now starts `ingest.yml` daily at 12:30 UTC through the API (workflow_dispatch, fine-grained token: Actions read/write on this repo only, expires 2027-09-29); the GitHub schedule stays as backup (2026-12-17)
+- [x] Dashboard deployed to Streamlit Community Cloud → https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app (2026-12-15; public, checked on a real phone 2026-12-17)
 - [ ] Fingrid forecasts (165 consumption, 245 wind) as features — check what was known at T-1 09:00 (leakage!)
