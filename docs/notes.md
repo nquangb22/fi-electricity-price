@@ -14,6 +14,7 @@
 - 2026-12-16: weather *forecasts* as features (`hgb_v2`): ECMWF wind at 100 m + temperature from Open-Meteo's Previous Runs archive, 7 points, 310k rows (39 MB) since 2025-01-01. 70-day backtest: MAE 42.8 → 30.8, 3 h window regret 10.2 → 3.4. Issued 35.5 h ahead, like the daily 12:30 UTC run: 43.3 → 31.5. Archive checked first: error vs FMI measurements grows with lead time, so it holds real old forecasts. 57 tests
 - 2026-12-16: P10–P90 band calibrated (conformal, last 56 days held out, margins scale with price level): coverage 56 % → 79 % in the 70-day test (78 % at the daily run's timing), average width 41 → 71 €/MWh, point forecast unchanged. 60 tests
 - 2026-12-16: README rewritten for recruiters (results first, limits, lessons learned); MCP checked with a real stdio client; live dashboard loads without login; theme file added to the Docker image
+- 2026-12-18: the pipeline now checks that tomorrow's prices arrived. The 10:30 UTC run was green without them, because they were not published yet. 70 tests
 
 ## Decisions
 | Date | Decision | Why |
@@ -37,6 +38,7 @@
 | 2026-12-16 | Train with the same issue offset as the live forecast | The daily run issues ~35 h ahead, not 15 h: it must not train on fresher weather than it will have |
 | 2026-12-16 | New model version instead of overwriting `hgb_v1`; name lives in `queries.FORECAST_MODEL` | Old forecasts stay comparable; dashboard, MCP and model can't disagree |
 | 2026-12-16 | Calibrate with a 56-day hold-out, margins relative to price level | Best interval score of 12 variants on Jan–Oct 2026 (79 % coverage there); 28 days reacted too much to single weeks. Costs a second fit per run |
+| 2026-12-18 | Missing prices for tomorrow: warning before 12:30 UTC, red run after | An early run is harmless if a later one follows; after 12:30 UTC they have been out for 45+ min, so something is wrong |
 
 ## Open questions
 - ~~Does porssisahko v1 give 15-min or hourly averages now?~~ v1 hourly, v2 15-min → switched to v2
@@ -53,7 +55,7 @@
 - [x] Push repo to GitHub, CI green (2026-12-15); repo is public as of 2026-12-16
 - [x] Hosted Postgres (Neon), filled (2026-12-15)
 - [x] GitHub secrets `DATABASE_URL`, `ENTSOE_API_KEY`, `FINGRID_API_KEY` → first cron run (2026-12-16)
-- [ ] 3 green cron days in a row (M2)
+- [x] 3 green cron days in a row (M2): every run 17–20 Dec was green (2026-12-20)
 - [x] GitHub's own schedule ran up to 9 h late → cron-job.org now starts `ingest.yml` daily at 12:30 UTC through the API (workflow_dispatch, fine-grained token: Actions read/write on this repo only, expires 2027-09-29); the GitHub schedule stays as backup (2026-12-17)
 - [x] Dashboard deployed to Streamlit Community Cloud → https://fi-electricity-price-qn5m2cmksjp4pzztrmyzdw.streamlit.app (2026-12-15; public, checked on a real phone 2026-12-17)
 - [ ] Fingrid forecasts (165 consumption, 245 wind) as features — check what was known at T-1 09:00 (leakage!)

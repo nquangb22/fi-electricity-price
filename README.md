@@ -59,7 +59,7 @@ flowchart LR
 ```
 
 - **Pipeline:** each source is a separate step. If one fails, the others still run and the job turns red.
-  Re-running is always safe.
+  Re-running is always safe. The job also turns red if tomorrow's prices are still missing after 12:30 UTC.
 - **Prices:** ENTSO-E is the source of truth. If it is down, sahkotin.fi and then porssisahko.net fill in, and
   a backup source never overwrites a better one.
 - **Time:** everything is stored in UTC and shown in Finnish time. Days with 23 or 25 hours are handled and tested.
@@ -101,7 +101,7 @@ pip install -e ".[dev,ml,dashboard,mcp]"
 python -m elec.pipeline --backfill 2025-01-01     # load history, then make a forecast
 streamlit run dashboard/app.py                    # http://localhost:8501
 
-pytest                                            # 60 tests, no network or database needed
+pytest                                            # 70 tests, no network or database needed
 python -m elec.forecast.model backtest --days 70  # reproduce the evaluation (about 4 minutes)
 ```
 
